@@ -149,7 +149,7 @@ fn on_reste_dans_le_mode_choisi() {
                 if d.kind() != *kinds.last().unwrap() {
                     kinds.push(d.kind());
                 }
-                std::thread::sleep(std::time::Duration::from_micros(60));
+                std::thread::sleep(std::time::Duration::from_micros(500));
             }
             std::mem::replace(&mut kinds, vec![d.kind()])
         };
