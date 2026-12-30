@@ -31,7 +31,13 @@ fn main() {
     let only = a.get(12).and_then(|n| Kind::ALL.into_iter().find(|k| format!("{k:?}") == *n));
     let mut d = Director::starting(num(9, 1.0) as u64, only.unwrap_or(Kind::Mandelbrot));
     d.soft = a.get(10).is_some_and(|s| s == "doux");
-    // Essai d'une plongée précise : TRIP=numéro.
+    // Pilotage constant : PILOTE=droite,haut,vitesse.
+    if let Ok(p) = std::env::var("PILOTE") {
+        let v: Vec<f32> = p.split(',').map(|v| v.parse().unwrap()).collect();
+        (d.pilot.steer, d.pilot.speed) = ([v[0], v[1]], v[2]);
+    }
+    d.cycle.auto = only.is_none();
+    // Essai d'une plongée précise : PSYWAVE_TRIP=numéro.
     // Pire cas pour les flashs : tous les curseurs au maximum.
     if std::env::var_os("MAXI").is_some() {
         d.intensity = 1.5;

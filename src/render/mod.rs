@@ -177,6 +177,8 @@ pub struct Renderer {
     frame: u64,
     meter_valid: bool,
     pub adapt: Adapt,
+    /// Deux scènes à l'image : le temps mesuré n'est pas celui d'une seule.
+    fading: bool,
     pub quality: Quality,
     /// Temps de calcul de la carte graphique pour la dernière image mesurée.
     pub gpu_ms: f32,
@@ -390,6 +392,7 @@ impl Renderer {
             frame: 0,
             meter_valid: false,
             adapt: Adapt::new(),
+            fading: false,
             quality: Quality::default(),
             gpu_ms: 0.0,
             queue: gpu.queue.clone(),
@@ -426,16 +429,16 @@ impl Renderer {
         self.read_timers();
         let t = &mut self.targets;
         let [w, h] = t.size;
-        let scale = self.adapt.scale;
-        let rw = (w as f32 * scale).round().max(16.0);
-        let rh = (h as f32 * scale).round().max(16.0);
+        let both = view.layers.iter().all(Option::is_some);
+        self.fading = both;
+        let sizes = self.adapt.split(view.mix, both).map(|s| [w, h].map(|v| (v as f32 * s).round().max(16.0)));
         let now = (self.frame % 2) as usize;
         let phase = self.frame % 16 + 1;
         let jitter = [halton(phase, 2) - 0.5, halton(phase, 3) - 0.5];
 
-        for (slot, layer) in t.slots.iter_mut().zip(&view.layers) {
+        for ((slot, layer), size) in t.slots.iter_mut().zip(&view.layers).zip(sizes) {
             let Some(l) = layer else { continue };
-            slot.prepare(&self.queue, l, view, [rw, rh], [w as f32, h as f32], jitter, self.quality);
+            slot.prepare(&self.queue, l, view, size, [w as f32, h as f32], jitter, self.quality);
         }
         self.queue.write_buffer(
             &self.post,
@@ -463,7 +466,7 @@ impl Renderer {
         let timer = self.timers.iter().find(|t| t.state.load(Ordering::Acquire) == 0);
         let mut enc = self.device.create_command_encoder(&Default::default());
         let mut started = false;
-        for (slot, layer) in t.slots.iter().zip(&view.layers) {
+        for ((slot, layer), [rw, rh]) in t.slots.iter().zip(&view.layers).zip(sizes) {
             let Some(l) = layer else { continue };
             let stamp = timer.filter(|_| !started).map(|t| wgpu::RenderPassTimestampWrites {
                 query_set: &t.set,
@@ -522,6 +525,9 @@ impl Renderer {
                 if ms > 0.0 && ms < 2000.0 {
                     self.gpu_ms = ms;
                     self.adapt.sample(ms);
+                    if !self.fading {
+                        self.adapt.solo(ms);
+                    }
                 }
             }
             t.read.unmap();

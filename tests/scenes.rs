@@ -3,8 +3,9 @@ use psywave::analysis::Features;
 use psywave::scene::folds::{Fold, Trip};
 use psywave::scene::infinite::Dive;
 use psywave::scene::trips::TRIPS;
-use psywave::scene::orbit::{self, Orbiter, Shape};
-use psywave::scene::{Director, Kind, Rng, Spring, flight};
+use psywave::scene::orbit::{self, Orbiter, Pilot, Shape};
+use psywave::settings::MAX_SPEED;
+use psywave::scene::{STEER_TIME, Director, Kind, Rng, Spring, flight};
 
 #[test]
 fn chaque_formule_trouve_des_destinations() {
@@ -17,12 +18,30 @@ fn chaque_formule_trouve_des_destinations() {
     }
 }
 
+/// Pilote brutal : change de direction au hasard, à la vitesse la plus haute.
+/// `None` : personne ne pilote.
+struct Hand(Option<(Rng, [Spring; 2], [f32; 2])>);
+impl Hand {
+    fn new(on: bool, seed: u64) -> Self {
+        Hand(on.then(|| (Rng::new(seed), [Spring::at(0.0); 2], [0.0; 2])))
+    }
+    fn step(&mut self, i: usize) -> Pilot {
+        let Some((rng, s, want)) = &mut self.0 else { return Pilot::default() };
+        // Parfois la même direction tenue dix secondes.
+        if i % 600 < 300 && i % 40 == 0 || i % 600 == 300 {
+            *want = [0; 2].map(|_| rng.below(3) as f32 - 1.0);
+        }
+        s.iter_mut().zip(*want).for_each(|(s, w)| s.step(w, 1.0 / 60.0, STEER_TIME));
+        Pilot { steer: s.map(|s| s.x), speed: MAX_SPEED }
+    }
+}
+
 /// Musique inventée et brutale : graves et déformation changent deux fois par seconde.
-fn rough(mut each: impl FnMut(usize, f32, f32)) {
+fn rough(minutes: usize, mut each: impl FnMut(usize, f32, f32)) {
     let mut rng = Rng::new(3);
     let (mut sd, mut sf) = (Spring::at(0.5), Spring::at(0.0));
     let (mut drive, mut deform) = (0.5, 0.0);
-    for i in 0..60 * 600 {
+    for i in 0..60 * 60 * minutes {
         if i % 30 == 0 {
             drive = rng.unit() * 1.25;
             deform = rng.unit() * 2.0 - 1.0;
@@ -39,13 +58,15 @@ fn angle(a: orbit::V3, b: orbit::V3) -> f32 {
 #[test]
 fn survol_jamais_dans_la_matiere_ni_saccade() {
     for shape in [Shape::Bulb, Shape::Box, Shape::Julia] {
+        for piloted in [false, true] {
         let (mut low, mut turn, mut jolt) = (f32::MAX, 0.0f32, 0.0f32);
         for s in 0..4 {
+            let mut hand = Hand::new(piloted, s + 1);
             let mut b = Orbiter::new(shape, s as f32 / 4.0);
             let mut prev = b.cam;
             let mut last: Option<orbit::V3> = None;
-            rough(|_, drive, deform| {
-                b.update(1.0 / 60.0, drive, deform);
+            rough(10, |i, drive, deform| {
+                b.update(1.0 / 60.0, drive, deform, &hand.step(i));
                 low = low.min(shape.distance(b.cam.pos, b.power, b.twist, 9));
                 turn = turn.max(angle(prev.fwd, b.cam.fwd));
                 let v = orbit::mul(orbit::add(b.cam.pos, orbit::mul(prev.pos, -1.0)), 60.0);
@@ -57,12 +78,14 @@ fn survol_jamais_dans_la_matiere_ni_saccade() {
                 prev = b.cam;
             });
         }
-        println!("{shape:?} : distance mini {low:.3} ; rotation max {turn:.0}°/s ; à-coup max {jolt:.3}");
-        assert!(low > 0.034 && turn < 60.0 && jolt < 0.25);
+        println!("{shape:?} piloté {piloted} : distance mini {low:.3} ; rotation max {turn:.0}°/s ; à-coup max {jolt:.3}");
+        assert!(low > 0.034);
+        assert!(if piloted { turn < 95.0 && jolt < 0.9 } else { turn < 60.0 && jolt < 0.25 });
+        }
     }
 }
 
-/// Chaque plongée, sur deux fois dix minutes brutales : jamais dans la matière, jamais
+/// Chaque plongée, seule puis pilotée brutalement (MINUTES pour un contrôle long) : jamais dans la matière, jamais
 /// de rotation brusque, image remplie, et échange de caméra invisible.
 #[test]
 fn zooms_sans_fin() {
@@ -73,20 +96,22 @@ fn zooms_sans_fin() {
     assert!(bad.is_empty());
 }
 fn check(n: usize, trip: Trip) -> Option<String> {
-    let (mut low, mut turn, mut laps) = (f32::MAX, 0.0f32, u32::MAX);
+    let (mut low, mut turn, mut laps) = (f32::MAX, [0.0f32; 2], u32::MAX);
     let (mut cover, mut views) = (0.0, 0);
     // [images ordinaires, images d'échange] : rayons vus, rayons qui sautent
     let mut count = [[0u32; 2]; 2];
-    for s in 0..2 {
+    let minutes = std::env::var("MINUTES").map_or(2, |m| m.parse().unwrap());
+    for s in 0..4 {
+        let mut hand = Hand::new(s >= 2, s);
         let mut d = Dive::new(trip, &mut Rng::new(s + 1))?;
-        rough(|i, drive, deform| {
+        rough(minutes, |i, drive, deform| {
             let old = d.laps;
             let close = d.r < d.far / d.zoom() * 1.03;
-            let before = (close || i % 120 == 0).then(|| probe(&d));
-            d.update(1.0 / 60.0, 0.13 + 0.4 * drive, 0.05 + 0.05 * deform);
+            let before = (close || i % 120 == 0).then(|| probe(&d, &d.cam));
+            d.update(1.0 / 60.0, 0.13 + 0.4 * drive, 0.05 + 0.05 * deform, &hand.step(i));
             if let Some(before) = before {
                 let c = &mut count[(d.laps != old) as usize];
-                for (a, b) in before.iter().zip(&probe(&d)) {
+                for (a, b) in before.iter().zip(&probe(&d, &d.prev)) {
                     // Au-delà de 4 unités, la brume couvre presque tout.
                     if a.min(*b) < 4.0 {
                         c[0] += 1;
@@ -95,7 +120,8 @@ fn check(n: usize, trip: Trip) -> Option<String> {
                 }
             }
             low = low.min(d.clearance);
-            turn = turn.max(angle(d.prev.fwd, d.cam.fwd));
+            let t = &mut turn[(s >= 2) as usize];
+            *t = t.max(angle(d.prev.fwd, d.cam.fwd));
             if i % 600 == 0 {
                 cover += d.coverage().0;
                 views += 1;
@@ -106,26 +132,27 @@ fn check(n: usize, trip: Trip) -> Option<String> {
     let cover = cover / views as f32;
     let jump = count.map(|c| 100.0 * c[1] as f32 / c[0].max(1) as f32);
     let fill = if trip.fold == Fold::Tree { 0.3 } else { 0.6 };
-    let ok = low > 0.05 && turn < 70.0 && laps > 20 && cover > fill && jump[1] < jump[0] + 2.0;
+    let ok = low > 0.05 && turn[0] < 70.0 && turn[1] < 95.0 && laps as usize >= 2 * minutes && cover > fill && jump[1] < jump[0] + 2.0;
     (!ok).then(|| {
         format!(
-            "REFUS {n} {:?} : dégagement {low:.2}, rotation {turn:.0}°/s, {laps} échanges, remplie {:.0} %, sauts {:.1} % contre {:.1} %",
+            "REFUS {n} {:?} : dégagement {low:.2}, rotation {turn:.0?}°/s, {laps} échanges, remplie {:.0} %, sauts {:.1} % contre {:.1} %",
             trip.fold, cover * 100.0, jump[1], jump[0]
         )
     })
 }
 
-fn probe(d: &Dive) -> Vec<f32> {
+/// Profondeurs vues par `c`. Après un échange, `prev` est la même vue qu'avant.
+fn probe(d: &Dive, c: &orbit::Camera) -> Vec<f32> {
     use orbit::{add, mul, norm};
     let mut v = vec![];
+    let unit = orbit::dot(c.pos, c.pos).sqrt();
     for j in -1..=1 {
         for i in -2..=2 {
-            let c = &d.cam;
             let ray = norm(add(c.fwd, add(mul(c.right, i as f32 * 0.4), mul(c.up, j as f32 * 0.4))));
             let mut t = 0.0;
             for _ in 0..120 {
-                let p = add(c.pos, mul(ray, t * d.r));
-                let e = d.shape.distance(&d.anchor, p, d.r) / d.r;
+                let p = add(c.pos, mul(ray, t * unit));
+                let e = d.shape.distance(&d.anchor, p, unit) / unit;
                 t += e;
                 if e < 0.002 * t || t > 5.0 {
                     break;
@@ -299,5 +326,40 @@ fn plongee_suivante_garde_la_fractale() {
             assert!(seen > serial, "{kind:?} : rien de nouveau au tour {tour}");
             serial = seen;
         }
+    }
+}
+
+/// Tous les trajets passent avant qu'un seul revienne, et « précédente » les rejoue à rebours.
+#[test]
+fn les_plongees_ne_se_repetent_pas_et_se_rejouent() {
+    let still = Features::default();
+    // Assez pour finir le fondu.
+    let settle = |d: &mut Director| {
+        for _ in 0..300 {
+            d.update(1.0 / 60.0, &still);
+        }
+        let v = d.update(1.0 / 60.0, &still);
+        let l = v.layers.iter().flatten().next().unwrap();
+        // Échelle et cycle : la signature d'un trajet.
+        (l.params[9][0], l.params[9][1])
+    };
+    let mut d = Director::starting(5, Kind::Crystal);
+    d.cycle.auto = false;
+    d.pilot.speed = 0.0;
+    let count = TRIPS.iter().filter(|t| t.fold == Fold::Crystal).count();
+    assert!(!d.dive_back());
+    let mut seen = vec![settle(&mut d)];
+    for _ in 1..count {
+        d.dive_again();
+        let now = settle(&mut d);
+        assert!(!seen.contains(&now), "trajet déjà vu");
+        seen.push(now);
+    }
+    d.dive_again();
+    let last = *seen.last().unwrap();
+    assert_ne!(settle(&mut d), last);
+    for old in seen.iter().rev().take(5) {
+        assert!(d.dive_back());
+        assert_eq!(settle(&mut d), *old);
     }
 }

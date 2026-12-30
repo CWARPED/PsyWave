@@ -233,6 +233,14 @@ impl App {
     pub fn dive_again(&mut self) {
         self.director.dive_again();
     }
+    /// `false` : aucune plongée avant celle-ci.
+    pub fn dive_back(&mut self) -> bool {
+        self.director.dive_back()
+    }
+    /// Direction demandée, de -1 à 1 : droite et haut.
+    pub fn steer(&mut self, x: f32, y: f32) {
+        self.director.pilot.steer = [x, y];
+    }
     /// Résolution calculée en ce moment, de 0 à 1.
     pub fn scale(&self) -> f32 {
         self.renderer.adapt.scale
@@ -250,6 +258,7 @@ impl App {
             d.set_palette(s.palette);
         }
         d.cycle = s.cycle;
+        d.pilot.speed = s.speed;
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
         let r = &mut self.renderer;
         r.quality = s.quality();

@@ -10,7 +10,7 @@
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; overflow: hidden; background: #000; color: #ebebeb; font: 16px system-ui, sans-serif; }
   body.calme { cursor: none; }
-  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
   button, select { font: inherit; color: inherit; background: #2a2e38; border: 0; border-radius: 9px; padding: 9px 15px; cursor: pointer; }
   button:hover, select:hover { background: #3a404d; }
   button:disabled { opacity: .5; cursor: default; }
@@ -63,6 +63,7 @@
   <button id="b-son">Son</button>
   <button id="b-mode">2D / 3D</button>
   <select id="fractale" aria-label="Fractale"></select>
+  <button id="b-avant" title="Plongée précédente (B)" aria-label="Plongée précédente">◀</button>
   <button id="b-suite" title="Même fractale, autre trajet (N)">Plongée suivante</button>
   <button id="b-reglages">Réglages</button>
   <button id="b-plein">Plein écran</button>
@@ -70,6 +71,9 @@
 </nav>
 <aside id="panneau" class="boite" aria-label="Réglages" hidden>
   <header><h2>Réglages</h2><button id="b-fermer" aria-label="Fermer">×</button></header>
+  <h2>Plongée</h2>
+  <label><span>Vitesse</span><input type="range" data-cle="vitesse" min="0" max="2.5" step="0.05"><output></output></label>
+  <p class="discret">Orienter : flèches, ou glisser sur l'image. Vitesse : molette.</p>
   <h2>Image</h2>
   <label><input type="checkbox" data-cle="resolution_auto">Résolution automatique <output id="echelle"></output></label>
   <label><span>Résolution</span><input type="range" data-cle="resolution" min="0.3" max="1" step="0.05"><output></output></label>

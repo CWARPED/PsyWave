@@ -31,7 +31,7 @@ Il faut une carte graphique compatible Vulkan avec un pilote à jour. Sous Linux
 
 Lancez votre musique, puis PsyWave. Bougez la souris ou appuyez sur **M** pour les réglages : fractales du cycle, temps entre les changements, couleurs, qualité d'image, source du son (PC ou micro).
 
-Tab 2D/3D · Espace autre fractale · N plongée suivante dans la même fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
+Tab 2D/3D · Espace autre fractale · N / B plongée suivante / précédente dans la même fractale · flèches ou souris glissée orienter la plongée · molette ou + / − vitesse · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
 
 Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%APPDATA%\PsyWave\reglages.txt` (Windows).
 

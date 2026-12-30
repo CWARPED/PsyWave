@@ -14,7 +14,7 @@ use crate::analysis::Features;
 use flight::{END_RADIUS, FORMULAS, Formula, Plan};
 use folds::{Fold, MAX_CYCLE};
 use infinite::Dive;
-use orbit::{Orbiter, Shape};
+use orbit::{Orbiter, Pilot, Shape};
 use palette::{PALETTES, Palette};
 use std::sync::Arc;
 use trips::TRIPS;
@@ -77,9 +77,20 @@ enum Scene {
     Dive(Box<Dive>),
 }
 
+/// De quoi refaire une plongée déjà vue.
+#[derive(Clone)]
+enum Route {
+    Plan(Arc<Plan>),
+    Seed(f32),
+    Trip(usize),
+}
+
 struct Layer {
     kind: Kind,
+    route: Route,
     scene: Scene,
+    /// Décalage de la vue 2D à l'image précédente.
+    shift: [f32; 2],
     serial: u64,
     color: f32,
 }
@@ -227,8 +238,15 @@ pub struct Director {
     pending: Option<(Kind, f32)>,
     /// La demande vise la même fractale : on attend sa destination, sans se rabattre sur une autre.
     again: bool,
-    /// Dernier trajet montré, pour ne pas le rejouer aussitôt.
-    last_trip: Option<(Kind, usize)>,
+    /// Trajets déjà montrés : aucun ne revient avant que tous soient passés.
+    seen_trips: Vec<(Kind, usize)>,
+    /// Plongées précédentes, la dernière à la fin, et celle qu'on a demandé de revoir.
+    past: Vec<(Kind, Route)>,
+    replay: Option<Route>,
+    steer: [Spring; 2],
+    pace: Spring,
+    /// Direction et vitesse demandées par l'utilisateur.
+    pub pilot: Pilot,
     solid: bool,
     recent: Vec<Kind>,
     plans: Vec<Receiver<Plan>>,
@@ -254,6 +272,8 @@ pub struct Director {
 }
 
 const FADE: f32 = 3.2;
+/// Temps pour atteindre la direction demandée par le pilote, en secondes.
+pub const STEER_TIME: f32 = 1.3;
 impl Director {
     pub fn new(seed: u64) -> Self {
         Self::starting(seed, Kind::Mandelbrot)
@@ -293,7 +313,7 @@ impl Director {
             })
             .expect("fil de calcul");
         let mut d = Self::with_plans(seed, first, plans);
-        d.layers[0] = d.make(first, true);
+        d.layers[0] = d.make(first, true, None);
         d
     }
 
@@ -305,7 +325,12 @@ impl Director {
             transition: None,
             pending: None,
             again: false,
-            last_trip: None,
+            seen_trips: vec![],
+            past: vec![],
+            replay: None,
+            steer: [Spring::at(0.0); 2],
+            pace: Spring::at(1.0),
+            pilot: Pilot::default(),
             solid: first.solid(),
             recent: vec![first],
             plans,
@@ -329,18 +354,38 @@ impl Director {
         }
     }
 
-    fn make(&mut self, kind: Kind, wait: bool) -> Option<Layer> {
-        let scene = match kind {
+    /// Trajet pas encore vu de cette fractale ; quand tous sont passés, on recommence.
+    fn fresh_trip(&mut self, kind: Kind, count: usize) -> usize {
+        if let Some(n) = std::env::var("PSYWAVE_TRIP").ok().and_then(|v| v.parse().ok()) {
+            return n;
+        }
+        let used: Vec<usize> = self.seen_trips.iter().filter(|t| t.0 == kind).map(|t| t.1).collect();
+        let mut left: Vec<usize> = (0..count).filter(|n| !used.contains(n)).collect();
+        if left.is_empty() {
+            self.seen_trips.retain(|t| t.0 != kind);
+            left = (0..count).filter(|n| used.last() != Some(n) || count == 1).collect();
+        }
+        let pick = left[self.rng.below(left.len())];
+        self.seen_trips.push((kind, pick));
+        pick
+    }
+
+    fn make(&mut self, kind: Kind, wait: bool, again: Option<Route>) -> Option<Layer> {
+        let (route, scene) = match kind {
             Kind::Mandelbrot | Kind::Julia | Kind::Ship | Kind::Tricorn => {
                 let rx = &self.plans[kind as usize];
-                let plan = if wait { rx.recv().ok()? } else { rx.try_recv().ok()? };
+                let plan = match again {
+                    Some(Route::Plan(p)) => p,
+                    _ if wait => Arc::new(rx.recv().ok()?),
+                    _ => Arc::new(rx.try_recv().ok()?),
+                };
                 let r = plan.start_radius.ln();
                 // Le navire garde ses mâts vers le haut ; les autres tournent librement.
                 let angle = match kind {
                     Kind::Ship => std::f32::consts::PI + 0.6 * (self.rng.unit() - 0.5),
                     _ => self.rng.unit() * std::f32::consts::TAU,
                 };
-                Scene::Flight(Flight { plan: Arc::new(plan), log_radius: r, angle, prev: (r, angle) })
+                (Route::Plan(plan.clone()), Scene::Flight(Flight { plan, log_radius: r, angle, prev: (r, angle) }))
             }
             Kind::Bulb | Kind::Box | Kind::Julia3d => {
                 let shape = match kind {
@@ -348,28 +393,27 @@ impl Director {
                     Kind::Box => Shape::Box,
                     _ => Shape::Julia,
                 };
-                let orbiter = Box::new(Orbiter::new(shape, self.rng.unit()));
+                let seed = match again {
+                    Some(Route::Seed(s)) => s,
+                    _ => self.rng.unit(),
+                };
+                let orbiter = Box::new(Orbiter::new(shape, seed));
                 let prev = orbiter.cam;
-                Scene::Orbit { orbiter, prev }
+                (Route::Seed(seed), Scene::Orbit { orbiter, prev })
             }
             _ => {
                 let fold = kind.fold()?;
                 let trips: Vec<_> = TRIPS.iter().filter(|t| t.fold == fold).collect();
-                let pick = std::env::var("PSYWAVE_TRIP").ok().and_then(|v| v.parse().ok());
-                let pick = pick.unwrap_or_else(|| match self.last_trip {
-                    // Tirage parmi les autres trajets.
-                    Some((k, old)) if k == kind && trips.len() > 1 => {
-                        (old + 1 + self.rng.below(trips.len() - 1)) % trips.len()
-                    }
-                    _ => self.rng.below(trips.len()),
-                });
+                let pick = match again {
+                    Some(Route::Trip(n)) => n,
+                    _ => self.fresh_trip(kind, trips.len()),
+                };
                 let trip = **trips.get(pick)?;
-                self.last_trip = Some((kind, pick));
-                Scene::Dive(Box::new(Dive::new(trip, &mut self.rng)?))
+                (Route::Trip(pick), Scene::Dive(Box::new(Dive::new(trip, &mut self.rng)?)))
             }
         };
         self.serial += 1;
-        Some(Layer { kind, scene, serial: self.serial, color: self.rng.unit() })
+        Some(Layer { kind, route, scene, shift: [0.0; 2], serial: self.serial, color: self.rng.unit() })
     }
 
     fn layer(&self) -> Option<&Layer> {
@@ -431,6 +475,7 @@ impl Director {
     pub fn show(&mut self, k: Kind) {
         self.solid = k.solid();
         self.again = false;
+        self.replay = None;
         self.pending = Some((k, 0.0));
     }
     /// Nouvelle plongée dans la même fractale. Le temps avant le prochain changement repart.
@@ -438,6 +483,18 @@ impl Director {
         let k = self.kind();
         self.show(k);
         self.again = true;
+    }
+    /// Revient à la plongée d'avant, dans le même mode. `false` s'il n'y en a pas.
+    pub fn dive_back(&mut self) -> bool {
+        // Un retour déjà demandé et pas encore visible : on ne saute pas une plongée.
+        if self.replay.is_some() {
+            return true;
+        }
+        let Some(i) = self.past.iter().rposition(|p| p.0.solid() == self.solid) else { return false };
+        let (k, route) = self.past.remove(i);
+        self.show(k);
+        (self.again, self.replay) = (true, Some(route));
+        true
     }
     /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
     pub fn set_mode(&mut self, solid: bool) {
@@ -477,7 +534,15 @@ impl Director {
         }
         self.ring[0] += dt * 1.5;
 
-        self.stay += dt;
+        // Mouvement du pilote adouci ; pas de changement automatique pendant qu'il pilote.
+        for (s, want) in self.steer.iter_mut().zip(self.pilot.steer) {
+            s.step(want.clamp(-1.0, 1.0), dt, STEER_TIME);
+        }
+        self.pace.step(self.pilot.speed, dt, 0.8);
+        let pilot = Pilot { steer: self.steer.map(|s| s.x), speed: self.pace.x.max(0.0) };
+        if self.pilot.steer == [0.0; 2] {
+            self.stay += dt;
+        }
         let surge = f.surges != self.seen.1 && self.cycle.surges;
         self.seen.1 = f.surges;
         if self.transition.is_none() && self.pending.is_none() {
@@ -503,11 +568,11 @@ impl Director {
                 Scene::Flight(s) => {
                     // Près de la fin, on freine : la suivante arrive en fondu.
                     let left = (s.log_radius - END_RADIUS.ln()).clamp(0.0, 1.0);
-                    s.log_radius -= (dt * (0.13 + 0.36 * drive)) as f64 * left;
-                    s.angle += dt * (0.02 + 0.04 * swell);
+                    s.log_radius -= (dt * (0.13 + 0.36 * drive) * pilot.speed) as f64 * left;
+                    s.angle += dt * (0.02 + 0.04 * swell) * pilot.speed.min(1.0);
                 }
-                Scene::Orbit { orbiter, .. } => orbiter.update(dt, drive, swell),
-                Scene::Dive(d) => d.update(dt, 0.13 + 0.40 * drive, 0.05 + 0.05 * swell),
+                Scene::Orbit { orbiter, .. } => orbiter.update(dt, drive, swell, &pilot),
+                Scene::Dive(d) => d.update(dt, 0.13 + 0.40 * drive, 0.05 + 0.05 * swell, &pilot),
             }
         }
 
@@ -518,7 +583,17 @@ impl Director {
             let (kind, wait) = (*kind, *wait);
             if wait <= 0.0 || self.seen.0 != 0 && f.kick > 0.3 {
                 // Destination pas encore prête : on patiente, puis on en prend une autre.
-                if let Some(l) = self.make(kind, false) {
+                let replay = self.replay.clone();
+                if let Some(l) = self.make(kind, false, replay) {
+                    // Un retour ne s'ajoute pas à l'historique.
+                    if self.replay.take().is_none()
+                        && let Some(old) = self.layer().map(|l| (l.kind, l.route.clone()))
+                    {
+                        self.past.push(old);
+                        if self.past.len() > 40 {
+                            self.past.remove(0);
+                        }
+                    }
                     self.layers[1 - self.current] = Some(l);
                     self.transition = Some(0.0);
                     self.pending = None;
@@ -562,6 +637,7 @@ impl Director {
             phase: self.time * 0.35,
             // Pulsation : la vue avance sur les graves puis revient.
             pulse: 0.085 * bass,
+            shift: pilot.steer.map(|s| 0.55 * s),
         };
         let lamp = 1.0 / self.intensity.max(1.0);
         let layers = [0, 1].map(|i| self.layers[i].as_mut().map(|l| l.view(&look)));
@@ -582,6 +658,8 @@ struct Look {
     warp: f32,
     phase: f32,
     pulse: f32,
+    /// Décalage de la vue 2D, en demi-hauteurs d'écran.
+    shift: [f32; 2],
 }
 
 impl Layer {
@@ -608,7 +686,7 @@ impl Layer {
                 let lr = s.log_radius - look.pulse as f64;
                 let radius = lr.exp();
                 let level = s.plan.level(radius);
-                let skip = s.plan.skip(radius, 2.3);
+                let skip = s.plan.skip(radius, 2.3 + look.shift[0].hypot(look.shift[1]) as f64);
                 let (dr, da) = ((lr - s.prev.0).exp() as f32, s.angle - s.prev.1);
                 s.prev = (lr, s.angle);
                 let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
@@ -622,8 +700,9 @@ impl Layer {
                 p[1] = [level.max_iter, s.plan.orbit.len() as f32, skip.n as f32, look.phase];
                 p[2] = v(skip.a, skip.b);
                 p[3] = v(skip.c, [level.lo as f64, level.hi as f64]);
-                p[4] = [dr * da.cos(), dr * da.sin(), 0.0, 0.0];
-                p[5] = [s.plan.rebase as f32, kind, 0.0, 0.0];
+                p[4] = [dr * da.cos(), dr * da.sin(), self.shift[0], self.shift[1]];
+                p[5] = [s.plan.rebase as f32, kind, look.shift[0], look.shift[1]];
+                self.shift = look.shift;
                 plan = Some(s.plan.clone());
             }
             Scene::Orbit { orbiter, prev } => {

@@ -15,6 +15,8 @@ pub struct Adapt {
     tries: u32,
     before: f32,
     pause: u32,
+    /// Temps d'une image hors fondu ; 0 = pas mesuré.
+    solo_ms: f32,
 }
 impl Adapt {
     pub fn new() -> Self {
@@ -32,7 +34,22 @@ impl Adapt {
             tries: 0,
             before: 0.0,
             pause: 0,
+            solo_ms: 0.0,
         }
+    }
+
+    /// Résolution de chaque couche. Pendant un fondu, les deux se partagent le temps d'une
+    /// seule, la plus visible d'abord ; avec assez de marge, rien ne baisse.
+    pub fn split(&self, mix: f32, both: bool) -> [f32; 2] {
+        if !both || !self.enabled {
+            return [self.scale; 2];
+        }
+        let room = if self.solo_ms > 0.0 { (self.budget_ms * self.share / self.solo_ms).max(1.0) } else { 1.0 };
+        [1.0 - mix, mix].map(|w| self.scale * ((0.2 + 0.6 * w) * room).min(1.0).sqrt())
+    }
+    /// Note le temps d'une image sans fondu.
+    pub fn solo(&mut self, ms: f32) {
+        self.solo_ms += (ms - self.solo_ms) * if self.solo_ms > 0.0 { 0.1 } else { 1.0 };
     }
 
     /// Une fois par seconde : images/s obtenues et part d'images en retard. Le temps de
@@ -157,4 +174,19 @@ fn carte_partagee_on_allege_puis_on_revient() {
         b.pacing(40.0, 0.5);
     }
     assert!(b.scale > 0.95, "{}", b.scale);
+}
+
+#[test]
+fn un_fondu_coute_une_seule_image() {
+    let mut a = Adapt::new();
+    (a.scale, a.budget_ms) = (0.6, 12.0);
+    (0..50).for_each(|_| a.solo(12.0));
+    for mix in [0.0, 0.3, 1.0] {
+        let [x, y] = a.split(mix, true);
+        assert!((x * x + y * y - 0.36).abs() < 0.01);
+    }
+    assert_eq!(a.split(0.0, false), [0.6; 2]);
+    // Fractales légères : la carte peut calculer les deux entières.
+    (0..200).for_each(|_| a.solo(2.0));
+    assert_eq!(a.split(0.5, true), [0.6; 2]);
 }

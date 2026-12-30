@@ -27,12 +27,13 @@ fn trips() {
     use super::infinite::Dive;
     let seed: u64 = std::env::var("S").map_or(1, |s| s.parse().unwrap());
     let secs: u64 = std::env::var("SECS").map_or(20, |s| s.parse().unwrap());
+    let keep: usize = std::env::var("KEEP").map_or(12, |s| s.parse().unwrap());
     let only = std::env::var("FOLD").ok();
     for fold in Fold::ALL {
         if only.as_ref().is_some_and(|o| *o != format!("{fold:?}")) {
             continue;
         }
-        let work: Vec<_> = (0..14u64)
+        let work: Vec<_> = (0..24u64)
             .map(|w| {
                 std::thread::spawn(move || {
                     let mut rng = super::Rng::new(seed * 100 + w);
@@ -59,7 +60,9 @@ fn trips() {
         all.sort_by(|a, b| b.0[0].total_cmp(&a.0[0]));
         println!("== {fold:?} : {} trouvés ; refus zoom/point/marge/départ/parcours/vide {why:?}", all.len());
         // Variété : pas deux voyages aux réglages voisins.
-        let mut kept: Vec<Trip> = vec![];
+        // Les plongées déjà retenues comptent aussi.
+        let mut kept: Vec<Trip> = super::trips::TRIPS.iter().filter(|t| t.fold == fold).copied().collect();
+        let before = kept.len();
         for (g, t) in all {
             let far = |o: &Trip| {
                 let d = |a: [f32; 3], b: [f32; 3]| a.iter().zip(b).map(|(x, y)| (x - y).abs()).sum::<f32>();
@@ -68,7 +71,7 @@ fn trips() {
             if kept.iter().all(far) {
                 kept.push(t);
                 println!("n{:.2} c{:.2}/{:.2} l{:.2} {t:?},", g[0], g[1], g[2], g[3]);
-                if kept.len() == 12 {
+                if kept.len() - before == keep {
                     break;
                 }
             }
@@ -153,7 +156,7 @@ fn trips() {
         }
         let (mut low, mut cover, mut least, mut deep, mut n) = (f32::MAX, 0.0, 1.0f32, 0.0, 0);
         for i in 0..60 * 30 {
-            d.update(1.0 / 60.0, 0.5, 0.05);
+            d.update(1.0 / 60.0, 0.5, 0.05, &Default::default());
             low = low.min(d.clearance);
             if low < 0.08 {
                 return Err(4);

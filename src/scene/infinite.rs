@@ -3,8 +3,11 @@
 //! copie agrandie. Quand la caméra s'est rapprochée d'un cran, on la remplace par
 //! sa jumelle un cran plus loin : rien ne change à l'image, et le zoom ne finit jamais.
 use super::folds::{Anchor, Shape, Trip, apply};
-use super::orbit::{Camera, V3, add, cross, mul, norm};
+use super::orbit::{Camera, GLANCE, Pilot, V3, add, cross, mul, norm};
 use super::{Rng, smooth_to};
+
+/// Espace libre minimal devant la caméra, rapporté à sa distance au centre.
+const SAFE: f32 = 0.06;
 
 pub struct Dive {
     pub trip: Trip,
@@ -19,6 +22,9 @@ pub struct Dive {
     dir: V3,
     up: V3,
     vel: V3,
+    glance: [f32; 2],
+    /// Monte de 0 à 1 quand la caméra est bloquée : elle recule et cherche plus loin.
+    stuck: f32,
     pub cam: Camera,
     pub prev: Camera,
     /// Espace libre autour de la caméra, rapporté à sa distance au centre.
@@ -46,6 +52,8 @@ impl Dive {
             dir: [0.0, 0.0, 1.0],
             up: [0.0, 1.0, 0.0],
             vel: [0.0; 3],
+            glance: [0.0; 2],
+            stuck: 0.0,
             cam: zero,
             prev: zero,
             clearance: 0.0,
@@ -87,10 +95,11 @@ impl Dive {
         self.up = cross(right, fwd);
         self.clearance = self.free(self.dir, 1.0);
         self.cam = Camera { pos: mul(self.dir, self.r), right, up: self.up, fwd };
+        self.cam.glance(self.glance);
     }
 
     /// `speed` : vitesse de zoom (en log par seconde) ; `roll` : rotation de l'image.
-    pub fn update(&mut self, dt: f32, speed: f32, roll: f32) {
+    pub fn update(&mut self, dt: f32, speed: f32, roll: f32, pilot: &Pilot) {
         self.prev = self.cam;
         self.time += dt * (0.5 + 2.0 * speed);
         let shape = self.trip.shape(self.seed, self.time);
@@ -104,7 +113,8 @@ impl Dive {
         let up = cross(side, self.dir);
         let (mut pull, mut total) = ([0.0; 3], 0.0f32);
         let here = self.openness(self.dir);
-        for ring in [0.10f32, 0.28, 0.55] {
+        let rings = [0.10f32, 0.28, 0.55, 0.9, 1.3];
+        for &ring in &rings[..if self.stuck > 0.3 { 5 } else { 3 }] {
             for k in 0..8 {
                 let a = k as f32 * std::f32::consts::FRAC_PI_4 + ring * 7.0;
                 let o = add(mul(side, a.cos()), mul(up, a.sin()));
@@ -120,15 +130,45 @@ impl Dive {
             pull = mul(pull, 1.0 / total);
         }
         let need = ((0.26 - here) / 0.2).clamp(0.0, 1.0);
-        let want = mul(pull, 1.3 * need);
+        let mut want = mul(pull, 1.3 * need);
+        // Pilotage : on tourne autour du but, sauf vers la matière.
+        let [x, y] = pilot.steer;
+        let push = x.hypot(y).min(1.0);
+        if push > 0.01 {
+            let o = norm(add(mul(side, -x), mul(up, y)));
+            let room = [0.08f32, 0.2].map(|a| self.openness(norm(add(self.dir, mul(o, a)))));
+            let free = ((room[0].min(room[1]) - 0.12) / 0.10).clamp(0.0, 1.0) * (1.0 - self.stuck);
+            want = add(want, mul(o, 0.45 * push * free));
+        }
+        self.glance = [x * GLANCE, y * GLANCE];
         for i in 0..3 {
             smooth_to(&mut self.vel[i], want[i], dt, 0.35);
         }
-        self.dir = norm(add(self.dir, mul(self.vel, dt)));
-        self.up = norm(add(self.up, mul(side, roll * dt)));
+        let turned = norm(add(self.dir, mul(self.vel, dt)));
+        // Garde-fou : près de la matière, seul un mouvement qui en éloigne est permis.
+        let (now, then) = (self.free(self.dir, 1.0), self.free(turned, 1.0));
+        if then >= SAFE || then >= now {
+            self.dir = turned;
+        } else {
+            self.vel = mul(self.vel, 0.5);
+        }
+        self.up = norm(add(self.up, mul(side, roll * pilot.speed.min(1.0) * dt)));
         // Passage étroit : on ralentit l'approche.
         let ease = ((here - 0.04) / 0.10).clamp(0.12, 1.0);
-        self.r *= (-speed * ease * dt).exp();
+        // La vitesse ajoutée par le pilote demande plus de place.
+        let extra = (pilot.speed - 1.0).max(0.0) * ((here - 0.12) / 0.12).clamp(0.0, 1.0);
+        let step = (-speed * (pilot.speed.min(1.0) + extra) * ease * dt).exp();
+        if self.free(self.dir, step) * step >= SAFE.min(self.free(self.dir, 1.0)) {
+            self.r *= step;
+            smooth_to(&mut self.stuck, 0.0, dt, 2.5);
+        } else {
+            smooth_to(&mut self.stuck, 1.0, dt, 0.5);
+        }
+        // Reculer suit un chemin déjà libre.
+        let back = (0.35 * self.stuck * dt).exp();
+        if self.stuck > 0.3 && self.r < 1.1 * self.far && self.free(self.dir, back) >= self.free(self.dir, 1.0) {
+            self.r *= back * back;
+        }
         self.place();
 
         if self.r < self.far / self.zoom() {

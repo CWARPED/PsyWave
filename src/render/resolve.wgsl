@@ -20,7 +20,8 @@ fn previous(uv: vec2f, depth: f32) -> vec2f {
     var o: vec2f;
     if (L.color.y < 0.5) {
         let k = L.p[4].xy;
-        o = vec2f(s.x * k.x - s.y * k.y, s.x * k.y + s.y * k.x);
+        let v = s + L.p[5].zw;
+        o = vec2f(v.x * k.x - v.y * k.y, v.x * k.y + v.y * k.x) - L.p[4].zw;
     } else {
         let fov = L.p[1].w;
         let rd = normalize(L.p[3].xyz + fov * (s.x * L.p[1].xyz + s.y * L.p[2].xyz));

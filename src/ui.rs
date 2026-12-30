@@ -2,7 +2,7 @@
 use egui::{Align2, Color32, RichText, Ui, vec2};
 use psywave::audio::Mic;
 use psywave::scene::{Kind, palette::PALETTES};
-use psywave::settings::Settings;
+use psywave::settings::{MAX_SPEED, Settings};
 use psywave::update::{State, VERSION};
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -40,6 +40,8 @@ pub struct Asked {
     pub show: Option<Kind>,
     /// Nouvelle plongée dans la même fractale.
     pub again: bool,
+    /// Retour à la plongée d'avant.
+    pub back: bool,
     pub close: bool,
     pub update: Option<Step>,
 }
@@ -230,9 +232,14 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
             });
         }
     });
-    if ui.button("Plongée suivante  (N)").on_hover_text("Même fractale, autre trajet").clicked() {
-        asked.again = true;
-    }
+    ui.separator();
+    ui.label("Plongée");
+    ui.horizontal(|ui| {
+        asked.back = ui.button("Précédente  (B)").clicked();
+        asked.again = ui.button("Suivante  (N)").on_hover_text("Même fractale, autre trajet").clicked();
+    });
+    slide(ui, "Vitesse", &mut s.speed, 0.0..=MAX_SPEED, 0.05, percent);
+    ui.weak("Orienter : flèches, ou glisser la souris.");
     ui.separator();
     ui.checkbox(&mut s.cycle.auto, "Changer automatiquement");
     ui.add_enabled_ui(s.cycle.auto, |ui| {

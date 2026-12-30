@@ -7,13 +7,13 @@ use psywave::analysis::{Analyzer, Features};
 use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
 use psywave::render::{Gpu, Renderer};
 use psywave::scene::{Director, Kind};
-use psywave::settings::Settings;
+use psywave::settings::{MAX_SPEED, Settings};
 use psywave::update::{self, Updater};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, WindowEvent};
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -28,7 +28,8 @@ Essais :
   --duree S          quitte après S secondes
   --mesures F.csv    écrit une ligne de mesures par seconde
   --captures DIR:S   enregistre une image toutes les S secondes
-  --touches 5:f,8:m  simule des touches (seconde:touche)";
+  --touches 5:f,8:m  simule des touches (seconde:touche) ;
+                     gauche, droite, haut, bas : appuie, puis relâche la fois suivante";
 
 #[derive(Default)]
 struct Options {
@@ -131,6 +132,11 @@ struct App {
     tab: ui::Tab,
     next_frame: Instant,
     cursor: bool,
+    /// Flèches tenues : gauche, droite, bas, haut.
+    arrows: [bool; 4],
+    mouse: [f32; 2],
+    /// Départ du glissement en cours.
+    grab: Option<[f32; 2]>,
     stats: Stats,
     shots: u32,
     error: Option<String>,
@@ -242,6 +248,9 @@ impl App {
             help_until: now + Duration::from_secs(6),
             note: (String::new(), now),
             cursor: true,
+            arrows: [false; 4],
+            mouse: [0.0; 2],
+            grab: None,
             stats: Stats {
                 since: now, frames: 0, worst: 0.0, late: 0, lags: vec![], line: String::new(), file,
             },
@@ -313,6 +322,27 @@ impl App {
         self.note = (text.into(), Instant::now() + Duration::from_secs(2));
     }
 
+    fn speed(&mut self, by: f32) {
+        self.settings.speed = ((self.settings.speed + by).clamp(0.0, MAX_SPEED) * 20.0).round() / 20.0;
+        let v = (self.settings.speed * 100.0).round();
+        self.say(if v > 0.0 { format!("Vitesse : {v} %") } else { "Arrêt".into() });
+    }
+    fn back(&mut self) {
+        let done = self.director.dive_back();
+        self.say(if done { "Plongée précédente" } else { "Pas de plongée précédente" });
+    }
+
+    /// Direction demandée : flèches, sinon distance glissée à la souris.
+    fn steer(&self) -> [f32; 2] {
+        let [left, right, down, up] = self.arrows.map(|on| on as u8 as f32);
+        if let (Some(from), Some(s)) = (self.grab, &self.screen) {
+            let k = 4.0 / s.config.height as f32;
+            let [x, y] = [(self.mouse[0] - from[0]) * k, (from[1] - self.mouse[1]) * k];
+            return [x, y].map(|v| v.clamp(-1.0, 1.0));
+        }
+        [right - left, up - down]
+    }
+
     fn key(&mut self, key: &Key, el: &ActiveEventLoop) {
         match key.as_ref() {
             Key::Named(NamedKey::Escape) if self.panel => self.panel = false,
@@ -331,6 +361,9 @@ impl App {
                     self.director.dive_again();
                     self.say("Plongée suivante");
                 }
+                "b" => self.back(),
+                "+" | "=" => self.speed(0.25),
+                "-" => self.speed(-0.25),
                 "p" => {
                     self.director.next_palette();
                     let n = self.director.palette_name();
@@ -378,6 +411,7 @@ impl App {
         let s = &self.settings;
         let d = &mut self.director;
         d.cycle = s.cycle;
+        d.pilot.speed = s.speed;
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
         if let Some(screen) = &mut self.screen {
             let r = &mut screen.renderer;
@@ -429,7 +463,10 @@ impl App {
         let age = self.started.elapsed().as_secs_f32();
         while let Some(i) = self.opt.keys.iter().position(|k| age >= k.0) {
             let k = self.opt.keys.remove(i).1;
-            self.key(&Key::Character(k.into()), el);
+            match ["gauche", "droite", "bas", "haut"].iter().position(|n| *n == k) {
+                Some(i) => self.arrows[i] = !self.arrows[i],
+                None => self.key(&Key::Character(k.into()), el),
+            }
         }
         self.apply();
         let now = Instant::now();
@@ -453,6 +490,7 @@ impl App {
                 ..Default::default()
             };
         }
+        self.director.pilot.steer = self.steer();
         let view = self.director.update(dt, &features);
         let texts = self.texts(&features, now);
         let opener = ((self.help_until.saturating_duration_since(now)).as_secs_f32() / 0.6).min(1.0);
@@ -512,6 +550,9 @@ impl App {
                     }
                     if asked.again {
                         self.director.dive_again();
+                    }
+                    if asked.back {
+                        self.director.dive_back();
                     }
                     // Un clic à côté du panneau le ferme aussi.
                     let ctx = ui.ctx();
@@ -650,7 +691,7 @@ impl App {
             let sound = format!("{name} : {state}");
             v.push((
                 egui::Align2::CENTER_BOTTOM,
-                format!("M  réglages     Espace  autre fractale     N  plongée suivante     Tab  2D / 3D     Échap  quitter\n{sound}"),
+                format!("M  réglages     Espace  autre fractale     N / B  plongée suivante / précédente     Tab  2D / 3D     Échap  quitter\nFlèches ou souris  orienter     Molette  vitesse     {sound}"),
                 a,
             ));
         }
@@ -663,6 +704,13 @@ impl App {
         }
         v
     }
+}
+
+/// Place d'une flèche du clavier dans `App::arrows`.
+fn arrow(k: &Key) -> Option<usize> {
+    let Key::Named(k) = k else { return None };
+    use NamedKey::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
+    [ArrowLeft, ArrowRight, ArrowDown, ArrowUp].iter().position(|a| a == k)
 }
 
 fn overlay(ctx: &egui::Context, texts: &[(egui::Align2, String, f32)]) {
@@ -776,13 +824,36 @@ impl ApplicationHandler for App {
                     s.follow_monitor();
                 }
             }
+            WindowEvent::KeyboardInput { event, .. } if arrow(&event.logical_key).is_some() => {
+                if let Some(i) = arrow(&event.logical_key) {
+                    self.arrows[i] = event.state == ElementState::Pressed;
+                }
+            }
             // `is_synthetic` : frappe recréée par le système quand la fenêtre prend le focus.
             WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
                 self.key(&event.logical_key, el)
             }
-            WindowEvent::CursorMoved { .. } => {
+            WindowEvent::Focused(false) => {
+                self.arrows = [false; 4];
+                self.grab = None;
+            }
+            WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
+                let free = !self.panel
+                    && self.screen.as_ref().is_some_and(|s| !s.egui.egui_ctx().is_pointer_over_egui());
+                self.grab = (state == ElementState::Pressed && free).then_some(self.mouse);
+            }
+            WindowEvent::MouseWheel { delta, .. } if !self.panel => {
+                let up = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => y,
+                    // Pavé tactile : beaucoup de petits pas.
+                    MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
+                };
+                self.speed(0.1 * up.clamp(-2.0, 2.0));
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = [position.x as f32, position.y as f32];
                 let t = Instant::now() + Duration::from_millis(2500);
                 self.help_until = self.help_until.max(t);
             }

@@ -185,10 +185,56 @@ const bascule = (cle, oui, non) => {
   dire(v ? oui : non);
 };
 
+// ---------- pilotage : flèches tenues, ou distance glissée sur l'image
+function vitesse(pas) {
+  const v = Math.min(2.5, Math.max(0, Number(reglages.vitesse) + pas));
+  regler({ vitesse: v });
+  dire(v > 0.001 ? `Vitesse : ${Math.round(v * 100)} %` : 'Arrêt');
+}
+const FLECHES = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+const tenues = new Set();
+let saisie = null;
+function orienter(e) {
+  if (!app) return;
+  const borne = (v) => Math.min(1, Math.max(-1, v));
+  if (saisie && e?.clientX !== undefined) {
+    const k = 4 / innerHeight;
+    return app.steer(borne((e.clientX - saisie[0]) * k), borne((saisie[1] - e.clientY) * k));
+  }
+  const d = [...tenues].map((f) => FLECHES[f]);
+  app.steer(borne(d.reduce((s, v) => s + v[0], 0)), borne(d.reduce((s, v) => s + v[1], 0)));
+}
+const lacher = () => { saisie = null; tenues.clear(); orienter(); };
+addEventListener('keydown', (e) => {
+  // Dans un curseur ou une liste, les flèches règlent la valeur.
+  if (!FLECHES[e.key] || e.ctrlKey || e.altKey || e.metaKey || e.target.matches?.('input, select, audio')) return;
+  e.preventDefault();
+  tenues.add(e.key);
+  orienter();
+});
+addEventListener('keyup', (e) => { if (tenues.delete(e.key)) orienter(); });
+addEventListener('blur', lacher);
+canvas.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  canvas.setPointerCapture(e.pointerId);
+  saisie = [e.clientX, e.clientY];
+});
+canvas.addEventListener('pointermove', (e) => saisie && orienter(e));
+canvas.addEventListener('pointerup', lacher);
+canvas.addEventListener('pointercancel', lacher);
+canvas.addEventListener('wheel', (e) => {
+  e.preventDefault();
+  if (app) vitesse(-Math.sign(e.deltaY) * Math.min(0.1, Math.abs(e.deltaY) / 600));
+}, { passive: false });
+
 // ---------- commandes
 const actions = {
   ' ': () => dire(app.next()),
   n: () => { app.dive_again(); dire('Plongée suivante'); },
+  b: () => dire(app.dive_back() ? 'Plongée précédente' : 'Pas de plongée précédente'),
+  '+': () => vitesse(0.25),
+  '=': () => vitesse(0.25),
+  '-': () => vitesse(-0.25),
   Tab: () => { app.set_solid(!app.solid()); dire(app.solid() ? 'Mode 3D' : 'Mode 2D'); },
   p: () => { regler({ palette: (Number(lire(app.settings()).palette) + 1) % palettes().length }); dire('Palette : ' + palettes()[reglages.palette]); },
   c: () => bascule('couleurs_evolutives', 'Couleurs évolutives', 'Couleurs fixes'),
@@ -198,7 +244,7 @@ const actions = {
   m: () => { $('panneau').hidden = !$('panneau').hidden; reglages = lire(app.settings()); montrer(); reveil(); },
   s: () => { $('accueil').hidden = !$('accueil').hidden; $('barre').hidden = false; reveil(); },
   Escape: () => ($('panneau').hidden = true),
-  h: () => dire('Espace autre fractale · N plongée suivante · Tab 2D/3D · M réglages · S son · P palette · C couleurs · D doux · F plein écran · I mesures', 7),
+  h: () => dire('Espace autre fractale · N / B plongée suivante / précédente · flèches ou souris orienter · molette vitesse · Tab 2D/3D · M réglages · S son · P palette · C couleurs · D doux · F plein écran · I mesures', 7),
 };
 addEventListener('keydown', (e) => {
   if (!app || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
@@ -208,7 +254,7 @@ addEventListener('keydown', (e) => {
   const a = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (a) { e.preventDefault(); a(); }
 });
-const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
+const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-avant': 'b', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
 for (const [id, touche] of Object.entries(boutons)) $(id).onclick = (e) => { actions[touche](); e.currentTarget.blur(); };
 canvas.addEventListener('pointerdown', () => ($('panneau').hidden = true));
 

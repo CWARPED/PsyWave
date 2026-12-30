@@ -9,6 +9,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
 @fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     var uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
+    uv += L.p[5].zw; // décalage demandé par le pilote
     let radius = L.p[0].x;
     let warp = L.p[0].w;
     let phase = L.p[1].w;

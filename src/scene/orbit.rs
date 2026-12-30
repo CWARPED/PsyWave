@@ -121,6 +121,31 @@ pub struct Camera {
     pub fwd: V3,
 }
 
+impl Camera {
+    /// Tourne le regard vers la droite et vers le haut (radians).
+    pub fn glance(&mut self, look: [f32; 2]) {
+        let ((s, c), (v, h)) = (look[0].sin_cos(), look[1].sin_cos());
+        let fwd = add(mul(self.fwd, c), mul(self.right, s));
+        self.right = add(mul(self.right, c), mul(self.fwd, -s));
+        self.fwd = norm(add(mul(fwd, h), mul(self.up, v)));
+        self.up = cross(self.right, self.fwd);
+    }
+}
+
+/// Ce que demande le pilote : direction du regard (droite, haut, de -1 à 1) et vitesse.
+#[derive(Clone, Copy, Debug)]
+pub struct Pilot {
+    pub steer: [f32; 2],
+    pub speed: f32,
+}
+impl Default for Pilot {
+    fn default() -> Self {
+        Self { steer: [0.0; 2], speed: 1.0 }
+    }
+}
+/// Angle du regard quand on pilote à fond.
+pub const GLANCE: f32 = 0.28;
+
 pub struct Orbiter {
     pub shape: Shape,
     az: f32,
@@ -132,6 +157,9 @@ pub struct Orbiter {
     pub cam: Camera,
     pub clearance: f32,
     hurry: f32,
+    /// Écarts demandés par le pilote : de côté et en hauteur.
+    drift: [f32; 2],
+    glance: [f32; 2],
 }
 
 pub const CLEARANCE: f32 = 0.035;
@@ -158,6 +186,8 @@ impl Orbiter {
             cam: Camera { pos: [2.2, 0.0, 0.0], right: [0.0; 3], up: [0.0; 3], fwd: [0.0; 3] },
             clearance: 1.0,
             hurry: 0.0,
+            drift: [0.0; 2],
+            glance: [0.0; 2],
         };
         let (l, _) = b.target();
         for i in 0..3 {
@@ -183,6 +213,10 @@ impl Orbiter {
         r
     }
 
+    fn elevation(&self, az: f32) -> f32 {
+        (elevation(az) + self.drift[0]).clamp(-1.25, 1.25)
+    }
+
     /// Point regardé et rayon de vol souhaité.
     fn target(&self) -> (V3, f32) {
         // Relief le plus haut sur et devant la trajectoire.
@@ -190,19 +224,19 @@ impl Orbiter {
         for k in 0..10 {
             let a = self.az - 0.10 + k as f32 * 0.06;
             for side in [-0.09, 0.0, 0.09] {
-                top = top.max(self.surface(dir(a, elevation(a) + side)));
+                top = top.max(self.surface(dir(a, self.elevation(a) + side)));
             }
         }
         // Alternance lente de vols rasants et de vues d'ensemble.
         let s = 0.5 + 0.5 * (self.path * 0.11).sin();
-        let alt = 0.17 + 0.55 * s * s * s;
+        let alt = (0.17 + 0.55 * s * s * s + self.drift[1]).max(0.12);
         let ahead = self.az + 0.62;
-        let look = mul(dir(ahead, elevation(ahead) * 0.8), if self.shape == Shape::Julia { 0.15 } else { 0.80 - 0.6 * (alt - 0.17).min(1.0) });
+        let look = mul(dir(ahead, self.elevation(ahead) * 0.8), if self.shape == Shape::Julia { 0.15 } else { 0.80 - 0.6 * (alt - 0.17).min(1.0) });
         (look, top + alt)
     }
 
     fn place(&mut self) {
-        let d = dir(self.az, elevation(self.az));
+        let d = dir(self.az, self.elevation(self.az));
         let mut r = self.radius.x;
         // Garde-fou : quoi qu'il arrive, on reste hors de la matière.
         for _ in 0..24 {
@@ -218,11 +252,20 @@ impl Orbiter {
         let fwd = norm(add(look, mul(pos, -1.0)));
         let right = norm(cross(fwd, d));
         self.cam = Camera { pos, right, up: cross(right, fwd), fwd };
+        self.cam.glance(self.glance);
     }
 
     /// `drive` accélère le vol, `deform` (-1..1) plie la forme.
-    pub fn update(&mut self, dt: f32, drive: f32, deform: f32) {
-        let speed = 0.045 + 0.13 * drive;
+    pub fn update(&mut self, dt: f32, drive: f32, deform: f32, pilot: &Pilot) {
+        let speed = (0.045 + 0.13 * drive) * pilot.speed;
+        // En vol, la droite est vers le bas de la sphère. Lâché, on revient doucement.
+        let [x, y] = pilot.steer;
+        self.drift[0] = (self.drift[0] - 0.30 * x * dt).clamp(-0.9, 0.9);
+        self.drift[1] = (self.drift[1] + 0.35 * y * dt).clamp(-0.3, 0.9);
+        for (d, s) in self.drift.iter_mut().zip([x, y]) {
+            smooth_to(d, 0.0, dt * (1.0 - s.abs()).max(0.0), 14.0);
+        }
+        self.glance = [x * GLANCE, y * GLANCE];
         // Plus près du relief, on tourne moins vite : vitesse apparente régulière.
         let near = ((self.radius.x - 0.9) / 1.0).clamp(0.45, 1.3);
         self.az = (self.az + dt * speed * near) % (TAU * 100.0);
@@ -237,7 +280,8 @@ impl Orbiter {
         self.twist = twist;
         let (look, r) = self.target();
         // Répulsion progressive : on s'écarte bien avant le garde-fou de `place`.
-        let push = (0.16 - self.clearance).max(0.0);
+        let hand = x.abs().max(y.abs()).max(pilot.speed - 1.0).clamp(0.0, 1.0);
+        let push = (0.16 + 0.08 * hand - self.clearance).max(0.0);
         let r = r + 4.0 * push;
         smooth_to(&mut self.hurry, (push * 12.0).min(1.0), dt, 0.15);
         self.radius.step(r, dt, 1.7 - 1.1 * self.hurry);

@@ -3,12 +3,16 @@ use crate::scene::{Cycle, Kind};
 use std::fmt::Write;
 use std::path::PathBuf;
 
+pub const MAX_SPEED: f32 = 2.5;
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     /// Dernier mode utilisé : 3D ou 2D.
     pub solid: bool,
     pub cycle: Cycle,
     pub palette: usize,
+    /// Vitesse des plongées : 0 = arrêt, 1 = normale.
+    pub speed: f32,
     pub evolve: bool,
     /// Durée d'une palette quand les couleurs évoluent, en secondes.
     pub palette_secs: f32,
@@ -40,6 +44,7 @@ impl Default for Settings {
             solid: false,
             cycle: Cycle::default(),
             palette: 0,
+            speed: 1.0,
             evolve: false,
             palette_secs: 30.0,
             intensity: 1.0,
@@ -117,6 +122,7 @@ impl Settings {
         put("changement_auto", self.cycle.auto.to_string());
         put("changement_secondes", self.cycle.period.to_string());
         put("changement_passages_forts", self.cycle.surges.to_string());
+        put("vitesse", self.speed.to_string());
         put("palette", self.palette.to_string());
         put("couleurs_evolutives", self.evolve.to_string());
         put("palette_secondes", self.palette_secs.to_string());
@@ -171,6 +177,7 @@ impl Settings {
                 "palette" => {
                     s.palette = v.parse().unwrap_or(0) % crate::scene::palette::PALETTES.len()
                 }
+                "vitesse" => num(v, &mut s.speed, 0.0, MAX_SPEED),
                 "couleurs_evolutives" => flag(v, &mut s.evolve),
                 "palette_secondes" => num(v, &mut s.palette_secs, 5.0, 120.0),
                 "intensite" => num(v, &mut s.intensity, 0.0, 1.5),
@@ -210,6 +217,7 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.cycle.period = 42.0;
     s.cycle.auto = false;
     s.brightness = 1.15;
+    s.speed = 0.25;
     (s.contrast, s.saturation) = (1.2, 0.35);
     s.mic = true;
     s.check_updates = false;
