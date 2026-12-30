@@ -106,5 +106,14 @@ fn de(x0: vec3f) -> f32 {
         if (s > fine) { break; }
     }
     trap /= weight;
+    if (free) {
+        // Parois de copies bien plus grandes : elles paraissent plates.
+        let q = enter(x0 / L.p[8].w);
+        for (var i = 0; i < i32(L.p[9].w); i++) {
+            let f = L.p[i32(L.p[9].y) + i];
+            let v = dot(f.xyz, q) + f.w;
+            d = min(d, select(abs(v), 0.25 * v, dot(f.xyz, f.xyz) > 4.0) * L.p[8].w);
+        }
+    }
     return 0.7 * d;
 }
