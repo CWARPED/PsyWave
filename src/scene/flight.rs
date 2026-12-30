@@ -4,11 +4,14 @@
 //! riches, puis tout le trajet est contrôlé : part de noir, contraste, et finesse
 //! (sinon « bouillie de pixels »). Un trajet qui échoue n'est jamais montré.
 use super::Rng;
+use super::big::Big;
 use super::dd::Dd;
 
 /// Fin du voyage, bien avant la limite de précision (~1e-18 pour le calcul GPU).
 pub const END_RADIUS: f64 = 1e-13;
 const CAP: u32 = 5000;
+/// Limite du calcul en contrôle manuel, où l'on descend bien plus bas.
+pub const DEEP_CAP: u32 = 60_000;
 const BAILOUT2: f64 = 65536.0;
 
 /// Mesures de l'image à un niveau de zoom, pour caler couleurs et calcul.
@@ -34,6 +37,10 @@ pub struct Plan {
     /// Début, dans `orbit`, de la trajectoire de recalage.
     pub rebase: usize,
     pub center: [f64; 2],
+    /// Suite des chiffres du centre.
+    pub center_low: [f64; 2],
+    /// Passages trop près de zéro pour le 32 bits : (tour, x, y, exposant).
+    pub tiny: Vec<[f32; 4]>,
 }
 
 /// Formule répétée pour chaque point.
@@ -52,7 +59,7 @@ pub enum Formula {
 pub(super) struct Sample {
     mu: f64,
     /// Distance au bord de l'ensemble.
-    dist: f64,
+    pub(super) dist: f64,
 }
 
 /// Réel simple ou double précision, pour n'écrire la formule qu'une fois.
@@ -71,7 +78,7 @@ impl Real for Dd {
 }
 
 /// Signe du terme croisé 2xy selon la formule.
-fn cross_sign(f: Formula, xy: f64) -> f64 {
+pub(super) fn cross_sign(f: Formula, xy: f64) -> f64 {
     match f {
         Formula::Ship if xy < 0.0 => -1.0,
         Formula::Tricorn => -1.0,
@@ -363,7 +370,7 @@ pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
             }
         }
         let (orbit, rebase) = orbit(f, c);
-        Some(Plan { id, formula: f, start_radius, levels, orbit, rebase, center: [c[0].0, c[1].0] })
+        Some(Plan { id, formula: f, start_radius, levels, orbit, rebase, center: [c[0].0, c[1].0], center_low: [c[0].1, c[1].1], tiny: vec![] })
     })
 }
 
@@ -378,7 +385,7 @@ impl Plan {
         };
         let mut v = vec![
             self.id as f64, kind, c[0], c[1], self.start_radius, self.rebase as f64,
-            self.center[0], self.center[1], self.levels.len() as f64,
+            self.center[0], self.center[1], self.center_low[0], self.center_low[1], self.levels.len() as f64,
         ];
         for l in &self.levels {
             v.extend([l.lo, l.hi, l.max_iter, l.inside, l.busy, l.flat, l.mean].map(f64::from));
@@ -387,8 +394,8 @@ impl Plan {
         v
     }
     pub fn unpack(v: &[f64]) -> Option<Plan> {
-        let (head, rest) = v.split_at_checked(9)?;
-        let (levels, orbit) = rest.split_at_checked(head[8] as usize * 7)?;
+        let (head, rest) = v.split_at_checked(11)?;
+        let (levels, orbit) = rest.split_at_checked(head[10] as usize * 7)?;
         Some(Plan {
             id: head[0] as u64,
             formula: match head[1] as u32 {
@@ -400,6 +407,8 @@ impl Plan {
             start_radius: head[4],
             rebase: head[5] as usize,
             center: [head[6], head[7]],
+            center_low: [head[8], head[9]],
+            tiny: vec![],
             levels: levels
                 .chunks_exact(7)
                 .map(|l| {
@@ -453,8 +462,20 @@ impl Plan {
                 (add, len_ref) = (0.0, self.rebase);
             }
             Formula::Mandelbrot => {}
-            // Les miroirs interdisent ce raccourci.
-            _ => return s,
+            // Miroirs : tant qu'aucun n'est franchi, une matrice (lignes a et b) suffit.
+            _ => {
+                for (n, &[x, y]) in self.orbit.iter().enumerate().take(len_ref.saturating_sub(2)) {
+                    let size = (len(s.a) + len(s.b)) * reach;
+                    if size > 2e-4 * x.abs().min(y.abs()) || size > 1e-3 {
+                        break;
+                    }
+                    let k = 2.0 * cross_sign(self.formula, x * y);
+                    let a = [0, 1].map(|i| 2.0 * (x * s.a[i] - y * s.b[i]) + [radius, 0.0][i]);
+                    let b = [0, 1].map(|i| k * (y * s.a[i] + x * s.b[i]) + [0.0, radius][i]);
+                    s = Skip { n: n + 1, a, b, c: [0.0; 2] };
+                }
+                return s;
+            }
         }
         for n in 0..len_ref.saturating_sub(2) {
             let z2 = [2.0 * self.orbit[n][0], 2.0 * self.orbit[n][1]];
@@ -469,5 +490,129 @@ impl Plan {
             s = Skip { n: n + 1, a, b, c };
         }
         s
+    }
+}
+
+impl Plan {
+    /// Un point de la vue, suivi par son écart à la trajectoire de référence. `d` : place
+    /// dans la vue (1 = rayon). La distance rendue est comptée en rayons.
+    pub(super) fn escape(&self, s: &Skip, radius: f64, d: [f64; 2], cap: u32) -> Option<Sample> {
+        let cmul = |p: [f64; 2], q: [f64; 2]| [p[0] * q[0] - p[1] * q[1], p[0] * q[1] + p[1] * q[0]];
+        let julia = matches!(self.formula, Formula::Julia(_));
+        let (mut m, mut last) = (s.n, if julia { self.rebase } else { self.orbit.len() } - 1);
+        let (mut dz, mut j);
+        if matches!(self.formula, Formula::Ship | Formula::Tricorn) {
+            dz = [s.a[0] * d[0] + s.a[1] * d[1], s.b[0] * d[0] + s.b[1] * d[1]];
+            j = [s.a[0], s.a[1], s.b[0], s.b[1]];
+        } else {
+            let d2 = cmul(d, d);
+            let (p, q, r) = (cmul(s.a, d), cmul(s.b, d2), cmul(s.c, cmul(d2, d)));
+            dz = [p[0] + q[0] + r[0], p[1] + q[1] + r[1]];
+            let (q, r) = (cmul(s.b, d), cmul(s.c, d2));
+            let g = [0, 1].map(|i| s.a[i] + 2.0 * q[i] + 3.0 * r[i]);
+            j = [g[0], -g[1], g[1], g[0]];
+        }
+        let grow = if julia { 0.0 } else { radius };
+        let mut z = [0, 1].map(|i| self.orbit[m][i] + dz[i]);
+        for n in s.n as u32..cap {
+            if z[0] * z[0] + z[1] * z[1] < dz[0] * dz[0] + dz[1] * dz[1] || m >= last {
+                (dz, m, last) = (z, self.rebase, self.orbit.len() - 1);
+            }
+            let ([ox, oy], [x, y]) = (self.orbit[m], z);
+            let k = cross_sign(self.formula, x * y);
+            j = [
+                2.0 * (x * j[0] - y * j[2]) + grow,
+                2.0 * (x * j[1] - y * j[3]),
+                2.0 * k * (y * j[0] + x * j[2]),
+                2.0 * k * (y * j[1] + x * j[3]) + grow,
+            ];
+            let e = ox * dz[1] + oy * dz[0] + dz[0] * dz[1];
+            let w = if k == cross_sign(self.formula, ox * oy) { k * e } else { k * (2.0 * ox * oy + e) };
+            let shift = if julia { [0.0; 2] } else { d.map(|v| v * radius) };
+            dz = [(2.0 * ox + dz[0]) * dz[0] - (2.0 * oy + dz[1]) * dz[1] + shift[0], 2.0 * w + shift[1]];
+            m += 1;
+            z = [0, 1].map(|i| self.orbit[m][i] + dz[i]);
+            let r2 = z[0] * z[0] + z[1] * z[1];
+            if r2 > BAILOUT2 {
+                let r = r2.sqrt();
+                let g = [(z[0] * j[0] + z[1] * j[2]) / r, (z[0] * j[1] + z[1] * j[3]) / r];
+                return Some(Sample {
+                    mu: n as f64 + 1.0 - r.log2().log2(),
+                    dist: r * r.ln() / g[0].hypot(g[1]).max(1e-300),
+                });
+            }
+        }
+        None
+    }
+
+    /// Paramètres du rendu communs aux voyages et à la carte libre. Les écarts partent avec
+    /// leur exposant : le 32 bits ne descend pas sous 1e-38.
+    pub(super) fn lay(&self, p: &mut [[f32; 4]], radius: f64, reach: f64, level: &Level, turn: f32, warp: f32, phase: f32) {
+        let s = self.skip(radius, reach);
+        let size = s.a.iter().chain(&s.b).fold(0.0f64, |m, v| m.max(v.abs()));
+        let exp = if size > 0.0 { size.log2() } else { radius.log2() }.floor();
+        let k = |v: f64| (v * (-exp).exp2()) as f32;
+        p[0] = [radius as f32, turn.cos(), turn.sin(), warp];
+        p[1] = [level.max_iter, self.orbit.len() as f32, s.n as f32, phase];
+        p[2] = [k(s.a[0]), k(s.a[1]), k(s.b[0]), k(s.b[1])];
+        p[3] = [k(s.c[0]), k(s.c[1]), level.lo, level.hi];
+        p[5] = [self.rebase as f32, self.formula.code() as f32, 0.0, 0.0];
+        p[6] = [exp as f32, radius.log2() as f32, self.tiny.len() as f32, 0.0];
+        p[super::STOPS..super::STOPS + self.tiny.len()].copy_from_slice(&self.tiny);
+    }
+}
+
+/// Calcul d'une trajectoire de référence en grande précision, étalé sur plusieurs images.
+pub(super) struct Tracing {
+    formula: Formula,
+    pub at: [Big; 2],
+    z: [Big; 2],
+    c: [Big; 2],
+    orbit: Vec<[f64; 2]>,
+    /// Trajectoire de recalage (Julia).
+    tail: Vec<[f64; 2]>,
+    want: usize,
+}
+impl Tracing {
+    pub fn new(old: &Plan, at: [Big; 2], want: usize) -> Self {
+        let n = at[0].limbs();
+        let zero = [Big::new(0.0, n), Big::new(0.0, n)];
+        let (z, c, tail) = match old.formula {
+            Formula::Julia(k) => (at.clone(), k.map(|v| Big::new(v, n)), old.orbit[old.rebase..].to_vec()),
+            _ => (zero, at.clone(), vec![]),
+        };
+        let orbit = vec![[z[0].get(), z[1].get()]];
+        Self { formula: old.formula, at, z, c, orbit, tail, want }
+    }
+    /// Avance un peu ; `true` quand c'est fini.
+    pub fn advance(&mut self) -> bool {
+        let n = self.at[0].limbs();
+        for _ in 0..(1_200_000 / (n * n + 40)).max(300) {
+            let [x, y] = &self.z;
+            let xy = x.mul(y).twice();
+            let xy = if cross_sign(self.formula, xy.get()) < 0.0 { xy.minus() } else { xy };
+            self.z = [x.mul(x).add(&y.mul(y).minus()).add(&self.c[0]), xy.add(&self.c[1])];
+            let z = [self.z[0].get(), self.z[1].get()];
+            self.orbit.push(z);
+            if z[0] * z[0] + z[1] * z[1] > 64.0 || self.orbit.len() >= self.want {
+                return true;
+            }
+        }
+        false
+    }
+    pub fn finish(self, id: u64) -> Plan {
+        let small = |z: &[f64; 2]| z[0].abs().max(z[1].abs()) < 1e-30;
+        let tiny = self.orbit.iter().enumerate().skip(1).filter(|(_, z)| small(z)).take(40);
+        let tiny = tiny
+            .map(|(i, z)| {
+                let e = z[0].abs().max(z[1].abs()).max(1e-300).log2().floor();
+                [i as f32, (z[0] * (-e).exp2()) as f32, (z[1] * (-e).exp2()) as f32, e as f32]
+            })
+            .collect();
+        let rebase = if self.tail.is_empty() { 0 } else { self.orbit.len() };
+        let mut orbit = self.orbit;
+        orbit.extend(self.tail);
+        let center = [self.at[0].get(), self.at[1].get()];
+        Plan { id, formula: self.formula, start_radius: 1.0, levels: vec![], orbit, rebase, center, center_low: [0.0; 2], tiny }
     }
 }

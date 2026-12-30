@@ -19,7 +19,8 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
     let d = vec2f(uv.x * L.p[0].y - uv.y * L.p[0].z, uv.x * L.p[0].z + uv.y * L.p[0].y);
 
     let dc = d * radius;
-    let px = radius * 2.0 * L.res.w;
+    let across = 2.0 * L.res.w; // un pixel, en rayons
+    let px = radius * across;
     let max_iter = u32(L.p[1].x);
     let total = u32(L.p[1].y);
     let skip = u32(L.p[1].z);
@@ -29,18 +30,88 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
     let b = L.p[2].zw;
     let c = L.p[3].xy;
     let d2 = cmul(d, d);
+    let mirrors = kind >= 2u;
     var m = skip;
     var n = skip;
     var last = select(total, rebase, kind == 1u) - 1u;
-    var dz = cmul(a, d) + cmul(b, d2) + cmul(c, cmul(d2, d));
-    var z = orbit_at(m) + dz;
-    var r2 = dot(z, z);
     var trap = 1e9;
     var grad: vec2f; // sens de fuite le plus rapide, par pixel
 
+    // Écart et dérivée (deux lignes), tous deux à multiplier par 2^e.
+    var e = i32(L.p[6].x);
+    var w = select(cmul(a, d) + cmul(b, d2) + cmul(c, cmul(d2, d)), vec2f(dot(a, d), dot(b, d)), mirrors);
+    let slope = (a + 2.0 * cmul(b, d) + 3.0 * cmul(c, d2)) * across;
+    var jx = select(vec2f(slope.x, -slope.y), a * across, mirrors);
+    var jy = select(slope.yx, b * across, mirrors);
+    // Très profond : l'écart est trop petit pour le 32 bits, on suit son exposant à part.
+    for (; e < -30 && n < max_iter; n++) {
+        let up = exp2(f32(min(-e, 100)));
+        var o = orbit_at(m);
+        var scaled = o * up;
+        var s = exp2(f32(max(e, -120)));
+        var next = e;
+        if (m > 0u && m != rebase && all(o == vec2f(0.0))) {
+            for (var i = 0; i < i32(L.p[6].z); i++) {
+                let t = L.p[16 + i];
+                if (u32(t.x) == m) { scaled = t.yz * exp2(clamp(t.w - f32(e), -100.0, 60.0)); break; }
+            }
+            // Tout près de zéro, l'écart se multiplie par lui-même.
+            o = scaled;
+            s = 1.0;
+            next = 2 * e;
+        }
+        if (m >= last) {
+            // Trajectoire finie avant que l'écart ne compte : la vue entière la suit.
+            w = o + s * w;
+            jx *= s;
+            jy *= s;
+            e = 0;
+            m = rebase;
+            last = total - 1u;
+            break;
+        }
+        if (dot(scaled + w, scaled + w) < dot(w, w)) {
+            w = scaled + w;
+            m = rebase;
+            last = total - 1u;
+            o = vec2f(0.0);
+            scaled = o;
+            s = 1.0;
+            next = 2 * e;
+        }
+        let z = o + s * w;
+        let more = exp2(clamp(L.p[6].y - f32(next), -120.0, 60.0)) * select(1.0, 0.0, kind == 1u);
+        let flip = select(1.0, select(-1.0, 1.0, (scaled.x + w.x >= 0.0) == (scaled.y + w.y >= 0.0)), kind == 2u) * select(1.0, -1.0, kind == 3u);
+        let was = select(1.0, select(-1.0, 1.0, (o.x >= 0.0) == (o.y >= 0.0)), kind == 2u) * select(1.0, -1.0, kind == 3u);
+        let nx = 2.0 * (z.x * jx - z.y * jy) + vec2f(more * across, 0.0);
+        jy = 2.0 * flip * (z.y * jx + z.x * jy) + vec2f(0.0, more * across);
+        jx = nx;
+        let g = o.x * w.y + o.y * w.x + s * w.x * w.y;
+        let xy = flip * select(2.0 * o.x * scaled.y + g, g, flip == was);
+        w = vec2f((2.0 * o.x + s * w.x) * w.x - (2.0 * o.y + s * w.y) * w.y, 2.0 * xy) + more * d;
+        e = next;
+        m += 1u;
+        // On garde l'écart autour de 1.
+        let size = max(max(abs(w.x), abs(w.y)), max(max(abs(jx.x), abs(jx.y)), max(abs(jy.x), abs(jy.y))));
+        if (size > 0.0 && (size < 1e-3 || size > 1e3)) {
+            let k = floor(log2(size));
+            let f = exp2(-k);
+            w *= f;
+            jx *= f;
+            jy *= f;
+            e += i32(k);
+        }
+    }
+    let unscale = exp2(f32(max(e, -120)));
+    var dz = w * unscale;
+    jx *= unscale;
+    jy *= unscale;
+    var z = orbit_at(m) + dz;
+    var r2 = dot(z, z);
+
     if (kind < 2u) {
         // Dérivée exprimée en « par pixel » : reste dans les bornes du 32 bits.
-        var der = (a + 2.0 * cmul(b, d) + 3.0 * cmul(c, d2)) * (px / radius);
+        var der = vec2f(jx.x, jy.x);
         let shift = select(dc, vec2f(0.0), kind == 1u);
         let grow = select(px, 0.0, kind == 1u);
         loop {
@@ -57,8 +128,6 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
         grad = cmul(z, vec2f(der.x, -der.y)) / sqrt(r2);
     } else {
         // Formules à miroir : dérivée complète (deux lignes jx, jy).
-        var jx = vec2f(0.0);
-        var jy = vec2f(0.0);
         loop {
             if (n >= max_iter || r2 > 65536.0) { break; }
             if (r2 < dot(dz, dz) || m >= last) { dz = z; m = 0u; }

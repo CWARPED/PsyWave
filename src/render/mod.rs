@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const ORBIT_MAX: usize = 10_004;
+const ORBIT_MAX: usize = 128 * ORBIT_ROW;
 /// WebGL ne sait pas lire de tampon : la trajectoire passe par une texture de cette largeur.
 const ORBIT_ROW: usize = 1024;
 const ORBIT_BUFFER: &str = "@group(0) @binding(1) var<storage, read> orbit: array<vec2f>;

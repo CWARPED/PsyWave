@@ -68,6 +68,10 @@ fn main() {
         let to = (from + ((t + dt) * 48000.0) as usize).min(audio.len());
         if to > pos { an.push(&audio[pos..to], |_| {}); pos = to; }
         let f: Features = an.features();
+        // Zoom 2D guidé vers le détail, par à-coups le temps de mesurer : CHERCHE=crans.
+        if let (Some(k), Some(at), true) = (env("CHERCHE"), d.detail(), i % 100 == 99) {
+            (d.hand.zoom, d.hand.aim) = (k, at);
+        }
         let v = d.update(dt, &f);
         r.render(&v, dt, &view, |_| {});
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());

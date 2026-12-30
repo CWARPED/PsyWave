@@ -3,8 +3,8 @@
 //! La caméra est suivie en 64 bits. La carte graphique, en 32 bits, ne reçoit que l'écart à
 //! la caméra et la trajectoire de celle-ci à travers les replis (`Track`) : elle garde ainsi
 //! tous ses chiffres, où que l'on soit.
-use super::dd::Dd;
-use super::flight::{self, Formula, Level, Plan, Sample};
+use super::big::Big;
+use super::flight::{DEEP_CAP, Formula, Level, Plan, Sample, Tracing};
 use super::folds::{Fold, Shape};
 use super::orbit::{self, Camera, V3, add, cross, dot, mul, norm};
 use super::{Spring, smooth_to};
@@ -457,12 +457,19 @@ impl Fly {
 const NX: usize = 26;
 const NY: usize = 14;
 const WIDEST: f64 = 1.8;
+/// Le plus petit rayon : au-delà, l'exposant du 64 bits manquerait à son tour.
+const DEEPEST: f64 = 1e-280;
+/// Morceaux de 32 bits qu'il faut à la position pour un rayon donné.
+fn limbs(log_radius: f64, spare: f64) -> usize {
+    ((-log_radius / std::f64::consts::LN_2 + spare) / 32.0).ceil().max(3.0) as usize + 1
+}
 
 /// Vue libre d'une fractale 2D, comme une carte.
 pub struct Map {
     pub plan: Arc<Plan>,
     /// Point de référence, et écart du centre de la vue à ce point.
-    origin: [Dd; 2],
+    origin: [Big; 2],
+    tracing: Option<(Tracing, [f64; 2])>,
     off: [f64; 2],
     pub log_radius: f64,
     wanted: f64,
@@ -478,6 +485,8 @@ pub struct Map {
     samples: Vec<Option<Sample>>,
     /// Vue précédente : écart, rayon, angle.
     old: ([f64; 2], f64, f32),
+    /// Endroit le plus détaillé de la vue, en rayons depuis son centre.
+    detail: [f64; 2],
     /// Dézoome jusqu'à retrouver du détail.
     back: bool,
     /// Secondes passées sur une image vide.
@@ -487,12 +496,14 @@ pub struct Map {
 impl Map {
     pub fn new(plan: Arc<Plan>, log_radius: f64, angle: f32, shift: [f32; 2]) -> Self {
         let level = plan.level(log_radius.exp());
-        let origin = plan.center.map(Dd::from);
+        let n = limbs(log_radius, 160.0);
+        let origin = [0, 1].map(|i| Big::new(plan.center[i], n).add(&Big::new(plan.center_low[i], n)));
         let r = log_radius.exp();
         let off = spin(shift.map(f64::from), angle).map(|v| v * r);
         Self {
             plan,
             origin,
+            tracing: None,
             off,
             log_radius,
             wanted: log_radius,
@@ -506,6 +517,7 @@ impl Map {
             target: level,
             samples: vec![],
             old: (off, log_radius, angle),
+            detail: [0.0; 2],
             back: false,
             lost: 0.0,
         }
@@ -542,58 +554,70 @@ impl Map {
             self.aim = [0.0; 2];
             self.wanted += f64::from(3.0 * dt);
         }
-        self.wanted = self.wanted.clamp(flight::END_RADIUS.ln(), WIDEST.ln());
+        self.wanted = self.wanted.clamp(DEEPEST.ln(), WIDEST.ln());
         self.log_radius += (self.wanted - self.log_radius) * (1.0 - (-f64::from(dt) / 0.12).exp());
         let r2 = self.log_radius.exp();
         let a = spin(self.aim, self.angle);
         self.off = [self.off[0] + a[0] * (r - r2), self.off[1] + a[1] * (r - r2)];
         // Bord de la carte.
         for i in 0..2 {
-            let c = self.origin[i].0;
-            self.off[i] = (c + self.off[i]).clamp(-2.2, 2.2) - c;
+            let c = self.origin[i].get();
+            // Seulement au bord : ce calcul arrondit la position.
             if (c + self.off[i]).abs() < 2.2 {
                 continue;
             }
+            self.off[i] = (c + self.off[i]).clamp(-2.2, 2.2) - c;
             self.go[i] = Spring::at(0.0);
         }
 
-        // Trop loin du point de référence : on en calcule un nouveau, sous la vue.
-        if self.off[0].hypot(self.off[1]) > 0.7 * r2 {
-            let o = self.off;
-            self.origin = [self.origin[0] + o[0].into(), self.origin[1] + o[1].into()];
-            self.off = [0.0; 2];
+        // Trop loin du point de référence, plus assez de chiffres, ou trajectoire trop courte :
+        // on en calcule une autre, sous la vue. L'ancienne sert en attendant.
+        let len = if self.plan.tail() { self.plan.rebase } else { self.plan.orbit.len() };
+        let end = self.plan.orbit[len - 1];
+        let short = end[0].hypot(end[1]) < 8.0 && (len as f32) < self.target.max_iter && len < DEEP_CAP as usize;
+        let coarse = self.origin[0].limbs() < limbs(self.log_radius, 80.0);
+        if self.tracing.is_none() && (self.off[0].hypot(self.off[1]) > 0.7 * r2 || coarse || short) {
+            let n = limbs(self.log_radius, 160.0);
+            let at = [0, 1].map(|i| self.origin[i].resized(n).add(&Big::new(self.off[i], n)));
+            let want = (1.5 * self.target.max_iter + 2000.0).min(DEEP_CAP as f32) as usize;
+            self.tracing = Some((Tracing::new(&self.plan, at, want), self.off));
+        }
+        if self.tracing.as_mut().is_some_and(|t| t.0.advance())
+            && let Some((t, o)) = self.tracing.take()
+        {
+            self.origin = t.at.clone();
+            self.off = [self.off[0] - o[0], self.off[1] - o[1]];
             self.old.0 = [self.old.0[0] - o[0], self.old.0[1] - o[1]];
             *id += 1;
-            let (orbit, rebase) = flight::orbit(self.plan.formula, self.origin);
-            self.plan = Arc::new(Plan {
-                // Numéros à part de ceux des voyages cherchés à l'avance.
-                id: 1 << 40 | *id,
-                formula: self.plan.formula,
-                start_radius: 1.0,
-                levels: vec![],
-                orbit,
-                rebase,
-                center: self.origin.map(|v| v.0),
-            });
+            // Numéros à part de ceux des voyages cherchés à l'avance.
+            self.plan = Arc::new(t.finish(1 << 40 | *id));
         }
         self.measure(dt, r2);
     }
 
     /// Relit quelques points de la vue à chaque image ; les réglages suivent en douceur.
     fn measure(&mut self, dt: f32, r: f64) {
-        let c = [0, 1].map(|i| self.origin[i] + self.off[i].into());
+        let shift = self.off.map(|v| v / r);
+        let skip = self.plan.skip(r, 2.3 + shift[0].hypot(shift[1]));
+        let cap = (2.0 * self.target.max_iter + 1000.0).min(DEEP_CAP as f32) as u32;
         for _ in 0..12 {
             // Ordre dispersé : la mesure couvre vite toute la vue.
             let k = self.samples.len() * 137 % (NX * NY);
-            self.samples.push(flight::sample(self.plan.formula, c, r, k % NX, k / NX, NX, NY));
+            let at = place(k);
+            self.samples.push(self.plan.escape(&skip, r, [shift[0] + at[0], shift[1] + at[1]], cap));
             if self.samples.len() == NX * NY {
-                let l = Level::of(&self.samples, r);
+                let l = Level::of(&self.samples, 1.0);
+                let near = |i: &usize| self.samples[*i].map_or(9.0, |s| s.dist) + 0.1 * place(i * 137 % (NX * NY)).map(f64::abs).iter().sum::<f64>();
+                self.detail = (0..NX * NY).min_by(|a, b| near(a).total_cmp(&near(b))).map_or([0.0; 2], |i| place(i * 137 % (NX * NY)));
                 (self.target.flat, self.target.inside) = (l.flat, l.inside);
                 if l.max_iter > 0.0 {
                     // Marge pour le zoom en cours.
-                    self.target = Level { max_iter: (l.max_iter * 1.3).min(5000.0), ..l };
+                    self.target = Level { max_iter: l.max_iter * 1.3, ..l };
                     self.target.hi = l.hi.max(l.lo + 4.0);
                 }
+                // Zones pleines : chaque tour y compte pour tous les pixels, on borne plus tôt.
+                let room = 4000.0 + 16_000.0 * (1.0 - 4.0 * l.inside).max(0.0);
+                self.target.max_iter = self.target.max_iter.min(skip.n as f32 + room).min(DEEP_CAP as f32);
                 self.samples.clear();
             }
         }
@@ -608,16 +632,29 @@ impl Map {
         let shift = spin(self.off, -self.angle).map(|v| v / r);
         let (o, lo, a) = self.old;
         let old = spin(o, -a).map(|v| v / lo.exp());
-        let skip = self.plan.skip(r, 2.3 + shift[0].hypot(shift[1]));
-        let (dr, da) = ((lr - lo).exp() as f32, self.angle - a);
-        let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-        p[0] = [r as f32, self.angle.cos(), self.angle.sin(), warp];
-        p[1] = [self.level.max_iter, self.plan.orbit.len() as f32, skip.n as f32, phase];
-        p[2] = v(skip.a, skip.b);
-        p[3] = v(skip.c, [f64::from(self.level.lo), f64::from(self.level.hi)]);
-        p[4] = v([f64::from(dr * da.cos()), f64::from(dr * da.sin())], old);
-        p[5] = v([self.plan.rebase as f64, self.plan.formula.code()], shift);
+        let (dr, da) = ((lr - lo).exp(), f64::from(self.angle - a));
+        self.plan.lay(p, r, 2.3 + shift[0].hypot(shift[1]), &self.level, self.angle, warp, phase);
+        p[4] = [dr * da.cos(), dr * da.sin(), old[0], old[1]].map(|v| v as f32);
+        (p[5][2], p[5][3]) = (shift[0] as f32, shift[1] as f32);
         self.old = (self.off, lr, self.angle);
+    }
+}
+
+/// Place d'un point de mesure dans la vue, en rayons.
+fn place(k: usize) -> [f64; 2] {
+    let at = |i: usize, n: usize| (i as f64 + 0.5) / n as f64 * 2.0 - 1.0;
+    [at(k % NX, NX) * 16.0 / 9.0, at(k / NX, NY)]
+}
+impl Map {
+    /// Endroit le plus détaillé, en demi-hauteurs d'écran depuis le centre (essais).
+    pub fn detail(&self) -> [f32; 2] {
+        spin(self.detail, -self.angle).map(|v| v as f32)
+    }
+}
+impl Plan {
+    /// Vrai si une trajectoire de recalage suit celle du centre.
+    fn tail(&self) -> bool {
+        self.rebase > 0
     }
 }
 
@@ -633,6 +670,34 @@ impl Formula {
             Formula::Julia(_) => 1.0,
             Formula::Ship => 2.0,
             Formula::Tricorn => 3.0,
+        }
+    }
+}
+
+/// Zoom guidé vers le détail, bien plus bas que le 64 bits : la vue ne doit jamais se vider.
+#[test]
+fn zoom_2d_sans_fond() {
+    use super::Rng;
+    for which in 0..super::flight::FORMULAS {
+        let plan = super::flight::search(&mut Rng::new(5), 1, which).unwrap();
+        let r = plan.start_radius.ln();
+        let mut m = Map::new(Arc::new(plan), r, 0.4, [0.0; 2]);
+        let mut id = 0;
+        for i in 0..100 * 160 {
+            let mut hand = Hand { speed: 1.0, ..Default::default() };
+            if i % 100 == 99 {
+                (hand.zoom, hand.aim) = (9.0, m.detail());
+            }
+            m.update(1.0 / 60.0, &hand, &mut id);
+            if i % 100 == 98 && (i / 100 % 10 == 0 || m.lost > 0.0) {
+                let l = &m.target;
+                println!(
+                    "{which} tour {} rayon 1e{:.0} : couleurs {:.0}..{:.0}, tours {:.0}, uni {:.2}, plein {:.2}, trajectoire {}, morceaux {}, écart {:.1e}, proches de zéro {}",
+                    i / 100, m.log_radius / 2.302585, l.lo, l.hi, l.max_iter, l.flat, l.inside, m.plan.orbit.len(), m.origin[0].limbs(),
+                    m.off[0].hypot(m.off[1]) / m.log_radius.exp(), m.plan.tiny.len()
+                );
+            }
+            assert!(m.lost < 3.0, "{which} : vue vide à 1e{:.0}", m.log_radius / 2.302585);
         }
     }
 }

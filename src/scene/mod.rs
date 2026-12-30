@@ -1,5 +1,6 @@
 //! Mise en scène : transforme les mesures musicales en mouvements lissés.
 //! Ne connaît ni la source audio ni la carte graphique.
+pub mod big;
 pub mod dd;
 #[cfg(test)]
 mod diag;
@@ -533,6 +534,13 @@ impl Director {
             _ => None,
         }
     }
+    /// Endroit le plus détaillé d'une carte 2D (essais).
+    pub fn detail(&self) -> Option<[f32; 2]> {
+        match &self.layer()?.scene {
+            Scene::Map(m) => Some(m.detail()),
+            _ => None,
+        }
+    }
     pub fn manual(&self) -> bool {
         self.manual
     }
@@ -773,16 +781,12 @@ impl Layer {
                 let lr = s.log_radius - look.pulse as f64;
                 let radius = lr.exp();
                 let level = s.plan.level(radius);
-                let skip = s.plan.skip(radius, 2.3 + look.shift[0].hypot(look.shift[1]) as f64);
                 let (dr, da) = ((lr - s.prev.0).exp() as f32, s.angle - s.prev.1);
                 s.prev = (lr, s.angle);
-                let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-                p[0] = [radius as f32, s.angle.cos(), s.angle.sin(), look.warp];
-                p[1] = [level.max_iter, s.plan.orbit.len() as f32, skip.n as f32, look.phase];
-                p[2] = v(skip.a, skip.b);
-                p[3] = v(skip.c, [level.lo as f64, level.hi as f64]);
+                let reach = 2.3 + look.shift[0].hypot(look.shift[1]);
+                s.plan.lay(&mut p, radius, reach.into(), &level, s.angle, look.warp, look.phase);
                 p[4] = [dr * da.cos(), dr * da.sin(), self.shift[0], self.shift[1]];
-                p[5] = [s.plan.rebase as f32, s.plan.formula.code() as f32, look.shift[0], look.shift[1]];
+                (p[5][2], p[5][3]) = (look.shift[0], look.shift[1]);
                 self.shift = look.shift;
                 plan = Some(s.plan.clone());
             }
