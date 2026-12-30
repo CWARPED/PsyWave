@@ -8,6 +8,7 @@ use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
 use psywave::render::{Gpu, Quality, Renderer};
 use psywave::scene::{Director, Kind};
 use psywave::settings::Settings;
+use psywave::update::{self, Updater};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -112,6 +113,7 @@ struct App {
     /// Ce que la source actuelle écoute.
     input: Input,
     mics: Mics,
+    updater: Updater,
     director: Director,
     screen: Option<Screen>,
     started: Instant,
@@ -205,6 +207,10 @@ impl App {
         let mut settings = Settings::load();
         settings.solid |= opt.solid;
         settings.mic |= opt.mic;
+        let updater = Updater::new();
+        if settings.check_updates {
+            updater.check(true);
+        }
         let input = wanted_input(&settings, &opt);
         let (source, heard) = listen(input.clone(), &Features::default());
         settings.fullscreen &= !opt.windowed;
@@ -226,6 +232,7 @@ impl App {
             source,
             input,
             mics: Mics::default(),
+            updater,
             screen: None,
             started: now,
             last: now,
@@ -456,6 +463,8 @@ impl App {
             alive,
             level: features.level,
             hears: features.presence > 0.5,
+            update: self.updater.state(),
+            self_update: self.updater.automatic(),
             bpm: if features.tempo_conf > 0.4 { features.bpm } else { 0.0 },
         };
 
@@ -485,6 +494,7 @@ impl App {
         let target = tex.texture.create_view(&Default::default());
         let pace = s.pace();
         let Screen { renderer, egui, egui_draw, gpu, window, config, .. } = s;
+        let mut restart = false;
         // Toujours appelée : sinon les événements de souris s'accumuleraient.
         let ui = {
             let input = egui.take_egui_input(window);
@@ -499,10 +509,17 @@ impl App {
                     // Un clic à côté du panneau le ferme aussi.
                     let ctx = ui.ctx();
                     let outside = ctx.input(|i| i.pointer.any_pressed()) && !ctx.is_pointer_over_egui();
+                    match asked.update {
+                        Some(ui::Step::Check) => self.updater.check(false),
+                        Some(ui::Step::Install) => self.updater.install(),
+                        Some(ui::Step::OpenPage) => update::open_page(),
+                        Some(ui::Step::Restart) => restart = true,
+                        None => {}
+                    }
                     if asked.close || outside {
                         self.panel = false;
                     }
-                } else if opener > 0.0 && ui::opener(ui.ctx(), opener) {
+                } else if opener > 0.0 && ui::opener(ui.ctx(), opener, &state.update) {
                     self.panel = true;
                 }
             });
@@ -545,6 +562,16 @@ impl App {
             egui_draw.render(&mut pass, jobs, desc);
         });
         ui.2.iter().for_each(|id| egui_draw.free_texture(id));
+        if restart {
+            // Réglages enregistrés d'abord : la nouvelle version les relit aussitôt.
+            if self.unsaved.take().is_some() {
+                let _ = self.settings.save();
+            }
+            match self.updater.restart() {
+                Ok(()) => el.exit(),
+                Err(e) => log::error!("redémarrage : {e}"),
+            }
+        }
 
         let age = self.started.elapsed().as_secs_f32();
         if let Some((dir, every)) = &self.opt.captures
@@ -764,6 +791,11 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    // Avant tout le reste : une mise à jour vérifie ainsi que le nouveau programme démarre.
+    if std::env::args().nth(1).as_deref() == Some("--version") {
+        println!("PsyWave {}", update::VERSION);
+        return;
+    }
     platform::prepare();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let opt = match options() {

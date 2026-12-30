@@ -3,6 +3,7 @@ use egui::{Align2, Color32, RichText, Ui, vec2};
 use psywave::audio::Mic;
 use psywave::scene::{Kind, palette::PALETTES};
 use psywave::settings::Settings;
+use psywave::update::{State, VERSION};
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Tab {
@@ -29,12 +30,24 @@ pub struct Now {
     pub hears: bool,
     /// 0 = inconnu.
     pub bpm: f32,
+    pub update: State,
+    /// L'appli peut se remplacer elle-même.
+    pub self_update: bool,
 }
 
 #[derive(Default)]
 pub struct Asked {
     pub show: Option<Kind>,
     pub close: bool,
+    pub update: Option<Step>,
+}
+
+/// Étapes d'une mise à jour, chacune sur un clic.
+pub enum Step {
+    Check,
+    Install,
+    Restart,
+    OpenPage,
 }
 
 const ACCENT: Color32 = Color32::from_rgb(64, 150, 190);
@@ -57,13 +70,19 @@ pub fn style(ctx: &egui::Context) {
 }
 
 /// Bouton discret, visible seulement quand la souris bouge.
-pub fn opener(ctx: &egui::Context, alpha: f32) -> bool {
+pub fn opener(ctx: &egui::Context, alpha: f32, update: &State) -> bool {
+    let news = matches!(update, State::Available(_) | State::Ready(_));
+    let (text, fill) = if news {
+        ("Mise à jour disponible", ACCENT)
+    } else {
+        ("Réglages", Color32::from_black_alpha(170))
+    };
     egui::Area::new(egui::Id::unique("ouvrir"))
         .anchor(Align2::RIGHT_TOP, [-24.0, 24.0])
         .show(ctx, |ui| {
             ui.set_opacity(alpha);
-            let b = egui::Button::new(RichText::new("Réglages").size(16.0))
-                .fill(Color32::from_black_alpha(170))
+            let b = egui::Button::new(RichText::new(text).size(16.0))
+                .fill(fill)
                 .corner_radius(10)
                 .min_size(vec2(110.0, 38.0));
             ui.add(b).clicked()
@@ -94,7 +113,7 @@ pub fn panel(ctx: &egui::Context, s: &mut Settings, tab: &mut Tab, now: &Now) ->
                     });
                 });
                 ui.separator();
-                let room = (height - 130.0).max(120.0);
+                let room = (height - 172.0).max(120.0);
                 // Sans hauteur minimale, le panneau garderait la taille de l'onglet précédent.
                 egui::ScrollArea::vertical().max_height(room).min_scrolled_height(room).show(ui, |ui| {
                     ui.set_width(330.0);
@@ -105,7 +124,44 @@ pub fn panel(ctx: &egui::Context, s: &mut Settings, tab: &mut Tab, now: &Now) ->
                         Tab::Sound => sound(ui, s, now),
                     }
                 });
+                ui.separator();
+                asked.update = version(ui, now);
             });
+    });
+    asked
+}
+
+/// Pied du panneau : version en cours et mise à jour.
+fn version(ui: &mut Ui, now: &Now) -> Option<Step> {
+    let current = format!("PsyWave {VERSION}");
+    let (text, action) = match &now.update {
+        State::Idle => (current, Some(("Chercher une mise à jour", Step::Check))),
+        State::Checking => ("Recherche…".into(), None),
+        State::UpToDate => (format!("{current}, à jour"), None),
+        State::Available(v) if now.self_update => {
+            (format!("Version {v} disponible"), Some(("Mettre à jour", Step::Install)))
+        }
+        State::Available(v) => (format!("Version {v} disponible"), Some(("Télécharger", Step::OpenPage))),
+        State::Downloading(p) => (format!("Téléchargement : {}", percent(*p)), None),
+        State::Ready(v) => (format!("Version {v} installée"), Some(("Redémarrer", Step::Restart))),
+        State::Failed(e, true) => (e.clone(), Some(("Réessayer", Step::Check))),
+        State::Failed(e, false) => (e.clone(), Some(("Page web", Step::OpenPage))),
+    };
+    let mut asked = None;
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some((label, step)) = action {
+                let main = matches!(step, Step::Install | Step::Restart);
+                let b = egui::Button::new(label);
+                if ui.add(if main { b.fill(ACCENT) } else { b }).clicked() {
+                    asked = Some(step);
+                }
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.add(egui::Label::new(text).truncate());
+            });
+        });
     });
     asked
 }
@@ -250,6 +306,7 @@ fn image(ui: &mut Ui, s: &mut Settings, now: &Now) {
     ui.separator();
     ui.checkbox(&mut s.fullscreen, "Plein écran");
     ui.checkbox(&mut s.stats, "Afficher les mesures");
+    ui.checkbox(&mut s.check_updates, "Chercher les mises à jour au démarrage");
     if ui.button("Réglages d'image par défaut").clicked() {
         let d = Settings::default();
         (s.auto_scale, s.scale, s.fps_limit) = (d.auto_scale, d.scale, d.fps_limit);

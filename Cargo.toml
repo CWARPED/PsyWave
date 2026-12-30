@@ -17,6 +17,12 @@ env_logger = { version = "0.11", default-features = false }
 pollster = "0.4"
 png = "0.18"
 realfft = "3.5"
+# Mise à jour intégrée : téléchargement chiffré, empreinte, ouverture des paquets.
+flate2 = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
 

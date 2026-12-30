@@ -33,6 +33,12 @@ Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D m
 
 Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%APPDATA%\PsyWave\reglages.txt` (Windows).
 
+## Mettre à jour
+
+À partir de la 0.3.0, PsyWave cherche au démarrage s'il existe une version plus récente et affiche « Mise à jour disponible » à la place du bouton Réglages. Rien n'est installé sans un clic : **Mettre à jour**, puis **Redémarrer**. Les réglages sont conservés.
+
+Cette recherche interroge seulement GitHub. Elle se désactive dans Réglages, onglet Image.
+
 ## Compiler
 
     cargo build --release
@@ -45,6 +51,7 @@ Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%AP
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
 - `src/render` : carte graphique uniquement (WGSL).
+- `src/update.rs` : mise à jour depuis les versions publiées sur GitHub.
 
 ## Essais
 

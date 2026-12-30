@@ -9,6 +9,8 @@ CARGO=${CARGO_HOME:-$HOME/.cargo} RUSTUP=${RUSTUP_HOME:-$HOME/.rustup}
 OUT=$PWD/dist TMP=$PWD/target/paquets
 rm -rf "$OUT" "$TMP"; mkdir -p "$OUT" "$TMP"
 # Chemins personnels retirés des binaires.
+# Ces programmes-là savent se mettre à jour (voir src/update.rs).
+export PSYWAVE_PAQUET=1
 REMAP="--remap-path-prefix=$HOME=/build --remap-path-prefix=$(realpath "$HOME")=/build --remap-path-prefix=$PWD=/psywave"
 
 cargo about generate -c packaging/about.toml packaging/licences.hbs -o "$TMP/LICENCES-TIERCES.txt"
@@ -19,7 +21,7 @@ FROM docker.io/library/ubuntu:22.04
 RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev ca-certificates
 E
 podman run --rm --security-opt label=disable -v "$PWD:$PWD" -v "$CARGO:$CARGO" -v "$RUSTUP:$RUSTUP:ro" -w "$PWD" \
-  -e CARGO_HOME="$CARGO" -e RUSTUP_HOME="$RUSTUP" -e CARGO_TARGET_DIR="$PWD/target/ubuntu" -e RUSTFLAGS="$REMAP" \
+  -e CARGO_HOME="$CARGO" -e RUSTUP_HOME="$RUSTUP" -e CARGO_TARGET_DIR="$PWD/target/ubuntu" -e RUSTFLAGS="$REMAP" -e PSYWAVE_PAQUET=1 \
   psywave-build "$CARGO/bin/cargo" build --locked --profile dist --bin psywave
 BIN=target/ubuntu/dist/psywave
 

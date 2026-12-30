@@ -28,6 +28,8 @@ pub struct Settings {
     pub mic: bool,
     /// Identifiant du micro choisi ; vide = celui par défaut.
     pub mic_id: String,
+    /// Chercher une nouvelle version au démarrage.
+    pub check_updates: bool,
 }
 
 impl Default for Settings {
@@ -51,6 +53,7 @@ impl Default for Settings {
             stats: false,
             mic: false,
             mic_id: String::new(),
+            check_updates: true,
         }
     }
 }
@@ -115,6 +118,7 @@ impl Settings {
         put("mesures", self.stats.to_string());
         put("micro", self.mic.to_string());
         put("micro_appareil", self.mic_id.clone());
+        put("chercher_mises_a_jour", self.check_updates.to_string());
         t
     }
 
@@ -165,6 +169,7 @@ impl Settings {
                 "mesures" => flag(v, &mut s.stats),
                 "micro" => flag(v, &mut s.mic),
                 "micro_appareil" => s.mic_id = v.into(),
+                "chercher_mises_a_jour" => flag(v, &mut s.check_updates),
                 _ => {}
             }
         }
@@ -187,6 +192,7 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.cycle.auto = false;
     s.brightness = 1.15;
     s.mic = true;
+    s.check_updates = false;
     s.mic_id = "{0.0.1.00000000}.{a=b}".into();
     assert_eq!(Settings::parse(&s.to_text()), s);
     // Fichier abîmé : rien ne casse, les valeurs restent dans leurs bornes.
