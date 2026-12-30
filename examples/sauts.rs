@@ -34,14 +34,22 @@ fn main() {
             d.update(dt, &q);
             i += 1;
         }
-        while (d.radius().unwrap() as f64) < 0.5 { (d.hand.zoom, d.hand.aim) = (-1.0, [0.0; 2]); d.update(dt, &q); }
-        for _ in 0..120 { d.update(dt, &q); }
+        // Remontée de 13 zéros autour d'un point hors du centre : on y replongera tout droit.
+        let top = d.radius().unwrap() as f64 * 1e13;
+        while (d.radius().unwrap() as f64) < top.min(0.5) { (d.hand.zoom, d.hand.aim) = (-0.4, [0.8, 0.35]); d.update(dt, &q); }
+        d.hand.zoom = 0.0;
+        for _ in 0..200 { d.update(dt, &q); }
     }
-    d.hand.go = [0.0, 0.0, 1.0];
+    // Carte : `vitesse` est en puissances de dix par seconde.
+    let map = a.len() > 5;
+    if !map { d.hand.go = [0.0, 0.0, 1.0]; }
     let lum = |px: &[u8]| px.chunks_exact(4).map(|p| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32).collect::<Vec<_>>();
     let mut old = vec![0.0; (w * h) as usize];
     let mut log = String::from("i,ecart,nettete,etat\n");
     for i in 0..(secs * 60.0) as usize {
+        if map && i > 30 && i < 30 + (12.5 / speed * 60.0) as usize { (d.hand.zoom, d.hand.aim) = (speed * 2.302585 / 60.0 / 0.22, [0.8, 0.35]); }
+        // ARRET=image : on lâche tout, pour comparer la netteté en mouvement et à l'arrêt.
+        if std::env::var("ARRET").is_ok_and(|v| v.parse() == Ok(i)) { d.hand.go = [0.0; 3]; }
         let t0 = std::time::Instant::now();
         let v = d.update(dt, &q);
         let cpu = t0.elapsed().as_secs_f32() * 1e3;

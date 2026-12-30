@@ -85,6 +85,11 @@ fn history(uv: vec2f) -> vec3f {
     let dev = sqrt(max(m2 / 9.0 - m1 * m1, vec3f(0.0))) * 1.25;
     let old = clamp(ycc(squash(history(old_uv))), m1 - dev, m1 + dev);
     // Un échantillon tombé près du centre du pixel compte davantage.
-    let k = mix(0.06, 0.16, clamp(sum.a - 0.6, 0.0, 1.0));
+    // Zoom rapide : l'ancienne image, agrandie à chaque fois, se ramollit ; la nouvelle pèse plus.
+    let step = 4.0 * L.out_res.zw;
+    let gx = length((previous(uv + vec2f(step.x, 0.0), near) - old_uv) * L.out_res.xy) * 0.25;
+    let gy = length((previous(uv + vec2f(0.0, step.y), near) - old_uv) * L.out_res.xy) * 0.25;
+    let grown = clamp(1.0 - min(gx, gy), 0.0, 0.08);
+    let k = mix(0.06, 0.16, clamp(sum.a - 0.6, 0.0, 1.0)) + 2.0 * grown;
     return vec4f(unsquash(clamp(rgb(mix(old, now, k)), vec3f(0.0), vec3f(0.998))), 1.0);
 }

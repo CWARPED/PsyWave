@@ -515,7 +515,8 @@ impl World {
         if !steps {
             // Miroirs : tous les tours plus grands que la vue se résument aux parois visibles.
             let scale = unit.min(10.0 * close);
-            while w.k * scale < 0.06 && n < DEEP && w.walls.len() < 60 {
+            // La seconde borne garde à la carte tous les tours qui comptent dans les couleurs.
+            while w.k * scale < 0.06 && w.k * unit < 0.25 && n < DEEP && w.walls.len() < 60 {
                 w.turn(s, n);
                 n += 1;
             }

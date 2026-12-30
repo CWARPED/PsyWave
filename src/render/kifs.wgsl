@@ -106,7 +106,11 @@ fn de(x: vec3f) -> f32 {
         p = folded(p, i);
         let q = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p));
         p = q - shift;
-        if (FOLD == 6 && (i & 1) == 0 && L.p[9].z > 0.5) { cut = min(cut, abs(q.z - 0.5 * shift.z) / (s * scale * L.p[8].w)); }
+        if (FOLD == 6 && (i & 1) == 0 && L.p[9].z > 0.5) {
+            // Une petite coupure cache peu de chose : on la relâche peu à peu, sinon elle freine tout.
+            let size = s * scale * L.p[8].w;
+            cut = min(cut, abs(q.z - 0.5 * shift.z) / size + 0.5 * smoothstep(0.15, 1.0, size));
+        }
         if ((FOLD == 0 || (FOLD == 6 && (i & 1) == 0)) && q.z < 0.5 * shift.z) { p.z = q.z; }
         s *= scale;
         tint(p, s);
