@@ -5,12 +5,15 @@ fn map(q: vec3f) -> f32 {
     return de(L.p[0].xyz + q * L.p[8].w) / L.p[8].w;
 }
 
+/// Profondeur en dessous de laquelle le détail ne s'affine plus.
+fn closest() -> f32 { return select(0.02, L.p[2].w, L.p[9].z > 0.5); }
+
 // Couleur des zooms sans fin : seuls comptent les niveaux proches de l'échelle de la vue,
 // avec un poids continu, pour que l'échange de caméra soit invisible.
 fn tint(p: vec3f, s: f32) {
     if (!painting) { return; }
     let x = log(s * L.p[8].w);
-    let w = exp(-0.55 * (x - 1.4) * (x - 1.4));
+    let w = share * exp(-0.55 * (x - 1.4) * (x - 1.4));
     let r2 = dot(p, p);
     trap += w * vec4f(abs(p), r2) / (1.0 + 0.3 * r2);
     weight += w;
@@ -19,7 +22,7 @@ fn tint(p: vec3f, s: f32) {
 // Volumes à une seule échelle, en vol libre : leurs couleurs habituelles vues de loin,
 // celles des niveaux proches de la vue ensuite.
 fn settle_tint(classic: vec4f) {
-    trap = mix(trap / max(weight, 1e-6), classic, smoothstep(0.25, 0.8, L.p[8].w));
+    trap = mix(trap / max(weight, 1e-6), classic, L.p[0].w);
 }
 
 fn safe(v: vec3f) -> vec3f {
@@ -61,12 +64,12 @@ const TILE: f32 = 8.0;
     let t_max = select((away + sqrt(BOUND)) / L.p[8].w, 9.0, dive || free);
     var halo = 1e4;
     for (var i = 0; i < 120; i++) {
-        fine = 6.0 / (wide * max(t, 0.02) * L.p[8].w);
+        fine = 6.0 / (wide * max(t, closest()) * L.p[8].w);
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
         let gain = dist - 1.25 * wide * t;
         if (gain < 0.25 * wide * t) { break; }
-        t += gain;
+        t += min(gain, cut + 0.1 * wide * t);
         if (t > t_max) { break; }
     }
     return vec4f(t * 0.998, halo, 0.0, 1.0);
@@ -157,12 +160,12 @@ fn turn_of() -> vec2i {
     var halo = past;
     for (var i = 0; i < 160; i++) {
         // Agrandissement au-delà duquel un détail tient dans moins d'un pixel.
-        fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
+        fine = 1.2 * L.color.z / (cone * max(t, closest()) * L.p[8].w);
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
         let limit = cone * t * 0.6 / L.color.z;
         if (dist < limit) { hit = true; break; }
-        t += dist;
+        t += min(dist, cut + 0.3 * limit);
         // Le dernier pas compte peu à peu : un compte entier dessinerait des arcs.
         steps += clamp(dist / max(limit, 1e-9) - 1.0, 0.0, 1.0) * (1.0 - smoothstep(0.4, 0.9, dist / (close * t)));
         if (t > t_max) { break; }
@@ -181,7 +184,7 @@ fn turn_of() -> vec2i {
     let r = ray(vec2f(at) + 0.5);
     let eps = r.cone * t;
     let p = r.rd * t;
-    fine = 1.2 * L.color.z / (r.cone * max(t, 0.02) * L.p[8].w);
+    fine = 1.2 * L.color.z / (r.cone * max(t, closest()) * L.p[8].w);
     let n = facing(p, r.rd, eps);
     let sun = sunlight();
     fine *= 0.25; // ombres et creux : un relief plus grossier suffit
@@ -200,7 +203,7 @@ fn turn_of() -> vec2i {
         let h = map(q);
         shadow = min(shadow, 14.0 * h / s);
         if (shadow < 0.01) { break; }
-        s += clamp(h * (0.6 + 0.4 * grain), eps, 0.2);
+        s += clamp(min(h, cut + eps) * (0.6 + 0.4 * grain), eps, 0.2);
     }
     shadow = clamp(shadow, 0.0, 1.0);
     var ao = 0.0;
@@ -238,7 +241,7 @@ fn turn_of() -> vec2i {
 
     let p = rd * t;
     let eps = cone * t;
-    fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
+    fine = 1.2 * L.color.z / (cone * max(t, closest()) * L.p[8].w);
     painting = true;
     _ = map(p);
     painting = false;

@@ -191,6 +191,56 @@ fn signed(s: &Shape, p: D3, n: usize) -> (f64, bool) {
     if rxy - 0.92784 > sheet.abs() { (rxy - 0.92784, false) } else { (sheet, true) }
 }
 
+/// Hybride : la forme est coupée net le long de plans. On tient compte de la matière qui
+/// commence juste derrière, sinon la caméra la découvrirait en la traversant.
+fn beyond_cuts(w: &World, c: D3, unit: f64, direct: f64) -> f64 {
+    let s = &w.shape;
+    let half = 0.5 * f64::from(s.shift[2]);
+    let mut best = direct;
+    let rest = |mut p: D3, mut k: f64, from: usize| {
+        let mut frame = [X, Y, Z];
+        for n in from..DEEP {
+            if dd(p, p) > 400.0 || k * unit > 1200.0 {
+                break;
+            }
+            k *= turn(s, &mut p, &mut frame, n).0;
+        }
+        (dd(p, p).sqrt() - 1.0) / k
+    };
+    let mut p = c;
+    for (i, wall) in w.walls.iter().enumerate() {
+        let d = dd(p, wall.n) + wall.c;
+        if wall.jump != 0.0 && d.abs() < best {
+            // Au pied du mur, vu de l'autre côté.
+            let foot = plus(p, wall.n, -d);
+            let foot = if d >= 0.0 { plus(foot, wall.n, -wall.jump) } else { foot };
+            let q = w.walls[i + 1..].iter().fold(foot, |q, w| w.pass(q));
+            best = best.min(d.abs() + rest(q, 1.0, 0).max(0.0));
+        }
+        p = wall.pass(p);
+    }
+    let (mut k, mut frame) = (1.0, [X, Y, Z]);
+    for n in 0..DEEP {
+        // Hauteur avant le saut : `turn` choisit ensuite son côté.
+        let z = {
+            let q = mirrors(s.fold, n).iter().fold(p, |q, m| plus(q, *m, -2.0 * dd(q, *m).min(0.0)));
+            dd(wide(s.rot[2]), q) * f64::from(s.scale)
+        };
+        k *= turn(s, &mut p, &mut frame, n).0;
+        if n % 2 == 0 {
+            let gap = (z - half).abs() / k;
+            if gap < best {
+                let foot = [p[0], p[1], if z < half { -half } else { half }];
+                best = best.min(gap + rest(foot, k, n + 1).max(0.0));
+            }
+        }
+        if dd(p, p) > 400.0 || k * unit > 1200.0 {
+            break;
+        }
+    }
+    best
+}
+
 /// Distance à la matière en 64 bits. Même formule que `Shape::distance`.
 pub fn distance(s: &Shape, c: D3, unit: f64) -> f64 {
     let (mut p, mut k, mut frame) = (c, 1.0f64, [X, Y, Z]);
@@ -456,14 +506,16 @@ impl World {
 
     /// Ce que la carte graphique doit savoir du voisinage de la caméra.
     /// Renvoie où commencent les parois plates, et leur nombre.
-    fn track(&self, eye: D3, unit: f64, out: &mut [[f32; 4]]) -> [f32; 2] {
+    /// `close` : distance à la matière, qui fixe la précision utile.
+    fn track(&self, eye: D3, unit: f64, close: f64, out: &mut [[f32; 4]]) -> [f32; 2] {
         let s = &self.shape;
         let mut w = Walk::new(self, eye, unit, 12.0);
         let mut n = 0;
         let steps = s.fold.inversive() || s.fold == Fold::Tree;
         if !steps {
             // Miroirs : tous les tours plus grands que la vue se résument aux parois visibles.
-            while w.k * unit < 0.06 && n < DEEP && w.walls.len() < 60 {
+            let scale = unit.min(10.0 * close);
+            while w.k * scale < 0.06 && n < DEEP && w.walls.len() < 60 {
                 w.turn(s, n);
                 n += 1;
             }
@@ -499,7 +551,7 @@ impl World {
                 }
                 at += row;
                 levels += 1;
-                if k * unit > 0.05 {
+                if k * unit.min(10.0 * close) > 0.05 {
                     break;
                 }
                 k *= turn(s, &mut p, &mut w.frame, levels - 1).0;
@@ -548,22 +600,29 @@ fn bulb_turn(z: D3, p: D3, power: f64, twist: f64) -> D3 {
     let zr = r.powf(power);
     [theta.sin() * phi.cos() * zr + p[0], theta.sin() * phi.sin() * zr + p[1], theta.cos() * zr + p[2]]
 }
-/// Tours nécessaires pour que le relief suive l'échelle de la vue.
-fn rounds(s: orbit::Shape, unit: f64) -> usize {
+/// Tours nécessaires pour que le relief suive l'échelle de la vue : nombre entier, et part
+/// du dernier. Celui-ci arrive peu à peu, sinon chaque tour de plus se verrait d'un coup.
+fn rounds(s: orbit::Shape, unit: f64) -> (usize, f64) {
     let deep = -unit.min(1.0).ln();
-    match s {
-        orbit::Shape::Bulb => 8 + (0.75 * deep) as usize,
-        orbit::Shape::Box => 11 + (2.0 * deep) as usize,
-        orbit::Shape::Julia => 11 + (2.2 * deep) as usize,
-    }
+    let n = match s {
+        orbit::Shape::Bulb => 8.0 + 0.75 * deep,
+        orbit::Shape::Box => 11.0 + 2.0 * deep,
+        orbit::Shape::Julia => 11.0 + 2.2 * deep,
+    };
+    (n as usize + 1, n.fract())
 }
 fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
-    let n = rounds(s, unit);
+    let (n, part) = rounds(s, unit);
     let (a64, b64) = (f64::from(a), f64::from(b));
-    match s {
+    let mut before = None;
+    let last = match s {
         orbit::Shape::Bulb => {
             let (mut z, mut dr, mut r) = (c, 1.0f64, 0.0f64);
-            for _ in 0..n {
+            let far = |r: f64, dr: f64| 0.5 * r.max(1e-9).ln() * r / dr;
+            for i in 0..n {
+                if i + 1 == n {
+                    before = Some(far(r, dr));
+                }
                 r = dd(z, z).sqrt();
                 if r > 2.0 {
                     break;
@@ -571,13 +630,17 @@ fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
                 dr = r.powf(a64 - 1.0) * a64 * dr + 1.0;
                 z = bulb_turn(z, c, a64, b64);
             }
-            0.5 * r.max(1e-9).ln() * r / dr
+            far(r, dr)
         }
         orbit::Shape::Box => {
             let size = f64::from(orbit::BOX_SIZE);
             let q = c.map(|v| v * size);
             let (mut z, mut dr) = (q, 1.0f64);
-            for _ in 0..n {
+            let far = |z: D3, dr: f64| 0.8 * (dd(z, z).sqrt() - (a64.abs() - 1.0)) / dr / size;
+            for i in 0..n {
+                if i + 1 == n {
+                    before = Some(far(z, dr));
+                }
                 z = box_fold(z);
                 let k = 1.0 / dd(z, z).clamp(b64, 1.0);
                 z = plus(q, z, k * a64);
@@ -586,14 +649,18 @@ fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
                     break;
                 }
             }
-            0.8 * (dd(z, z).sqrt() - (a64.abs() - 1.0)) / dr / size
+            far(z, dr)
         }
         orbit::Shape::Julia => {
             let k = orbit::julia_constant(a, b);
             let mut q = [c[0], c[1], c[2], 0.0];
             let len2 = |q: [f64; 4]| q.iter().map(|v| v * v).sum::<f64>();
+            let far = |r2: f64, d2: f64| 0.25 * r2.max(1e-9).ln() * (r2 / d2.max(1e-300)).sqrt();
             let (mut d2, mut r2) = (1.0f64, len2(q));
-            for _ in 0..n {
+            for i in 0..n {
+                if i + 1 == n {
+                    before = Some(far(r2, d2));
+                }
                 d2 *= 4.0 * r2;
                 q = julia_turn(q, k);
                 r2 = len2(q);
@@ -601,14 +668,15 @@ fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
                     break;
                 }
             }
-            0.25 * r2.max(1e-9).ln() * (r2 / d2.max(1e-300)).sqrt()
+            far(r2, d2)
         }
-    }
+    };
+    before.map_or(last, |b| b + (last - b) * part)
 }
 /// Étapes de la caméra dans un volume à une seule échelle (voir `bulb`, `box`, `julia.wgsl`).
 /// Les premiers tours, où toute la vue suit la caméra, sont résumés en une matrice.
 fn orbit_track(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64, out: &mut [[f32; 4]]) {
-    let n = rounds(s, unit);
+    let (n, part) = rounds(s, unit);
     let (a64, b64) = (f64::from(a), f64::from(b));
     let size = if s == orbit::Shape::Box { f64::from(orbit::BOX_SIZE) } else { 1.0 };
     let norm4 = |m: &[[f64; 3]; 4]| m.iter().map(|r| dd(*r, *r)).sum::<f64>().sqrt();
@@ -692,7 +760,8 @@ fn orbit_track(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64, out: &mut [[f3
             }
         }
         (z, m, dr) = (next, m2, dr * grow + add);
-        if linear {
+        // Les deux derniers tours restent à la carte, qui les mélange.
+        if linear && i + 3 <= n {
             (skip, head) = (i + 1, (m, dr));
         }
     }
@@ -732,7 +801,7 @@ fn orbit_track(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64, out: &mut [[f3
         }
         (at, levels) = (at + each, levels + 1);
     }
-    out[3] = [(n - skip.min(n - 1)) as f32, 0.0, 0.0, levels as f32];
+    out[3] = [(n - skip) as f32, part as f32, 0.0, levels as f32];
 }
 
 #[derive(Clone)]
@@ -746,7 +815,8 @@ impl Body {
         match self {
             Body::Fold(w) => {
                 let q = w.inside(c);
-                w.flats.iter().fold(distance(&w.shape, q, unit), |d, f| d.min(0.7 * f.distance(q)))
+                let d = w.flats.iter().fold(distance(&w.shape, q, unit), |d, f| d.min(0.7 * f.distance(q)));
+                if w.shape.fold == Fold::Hybrid { beyond_cuts(w, c, unit, d) } else { d }
             }
             Body::Orbit(s, a, b) => orbit_distance(*s, c, *a, *b, unit),
         }
@@ -779,6 +849,11 @@ pub struct Fly {
     /// Profondeurs vues, relues une par image (logarithmes).
     depths: [f64; RAYS],
     ray: usize,
+    tick: u8,
+    /// Plus petite échelle utile ici, lissée (logarithme).
+    grain: f64,
+    /// Part des couleurs habituelles, vues de loin (volumes à une seule échelle).
+    classic: f32,
     /// Temps restant pour se remettre face à la forme.
     facing: f32,
     /// Secondes passées à ne voir que du vide.
@@ -790,10 +865,16 @@ pub struct Fly {
     /// Glissement vers le détail quand on pousse contre une paroi lisse.
     slide: D3,
     toward: D3,
+    /// Dernier déplacement réel, en unités de vue.
+    glide: D3,
     /// Bord du monde : distance maximale à l'origine.
     edge: f64,
 }
 const RAYS: usize = 15;
+fn far_look(unit: f64) -> f32 {
+    let x = ((unit - 0.25) / 0.55).clamp(0.0, 1.0);
+    (x * x * (3.0 - 2.0 * x)) as f32
+}
 
 impl Fly {
     pub fn new(body: Body, at: D3, cam: Camera, unit: f64) -> Self {
@@ -809,15 +890,20 @@ impl Fly {
             look: [0.0; 2],
             depths: [unit.ln(); RAYS],
             ray: 0,
+            tick: 0,
+            grain: 0.0,
+            classic: far_look(unit),
             facing: 0.0,
             lost: 0.0,
             gone: 0.0,
             next: 1.0,
             slide: [0.0; 3],
             toward: [0.0; 3],
+            glide: [0.0; 3],
             edge: 3.0f64.max(1.2 * dd(at, at).sqrt()),
         };
         f.clearance = f.body.distance(at, unit).max(1e-14);
+        f.grain = f.body.floor(at).ln();
         f
     }
 
@@ -833,7 +919,7 @@ impl Fly {
                 break;
             }
         }
-        t.clamp(0.02 * self.unit, 8.0 * self.unit)
+        t.clamp((0.02 * self.unit).min(self.clearance), 8.0 * self.unit)
     }
 
     pub fn update(&mut self, dt: f32, hand: &Hand) {
@@ -855,7 +941,10 @@ impl Fly {
             // On tourne vers le cœur de la forme, sans à-coup.
             self.facing -= dt;
             let heart = if matches!(&self.body, Body::Fold(w) if w.shape.fold == Fold::Tree) { [0.0, 1.2, 0.0] } else { [0.0; 3] };
-            let to = norm(thin(plus(heart, self.at, -1.0)));
+            // De près, le cœur peut être derrière un miroir : on se tourne vers la matière voisine.
+            let near = self.away().map(|v| -v);
+            let to = if self.unit < 0.1 || self.gone > 0.0 { near } else { plus(heart, self.at, -1.0) };
+            let to = norm(thin(to.map(|v| v / dd(to, to).sqrt().max(1e-300))));
             let x = dot(to, self.cam.right).atan2(dot(to, self.cam.fwd));
             let y = dot(to, self.cam.up).clamp(-1.0, 1.0).asin();
             let k = 1.0 - (-dt / 0.25).exp();
@@ -874,11 +963,14 @@ impl Fly {
         let g = self.go.map(|s| s.x);
         let v = add(add(mul(self.cam.right, g[0]), mul(self.cam.up, g[1])), mul(self.cam.fwd, g[2]));
         let v = mul(v, 1.0 / dot(v, v).sqrt().max(1.0));
-        let pace = 0.45 * f64::from(hand.speed * dt) * self.unit.min(4.0 * self.clearance);
+        // Face à une paroi, l'approche reste toujours moins rapide que l'échelle, qui la suit.
+        let speed = 0.45 * f64::from(hand.speed);
+        let pace = f64::from(dt) * (speed * self.unit).min((3.2 * speed).min(5.5) * self.clearance);
         let mut step = wide(v).map(|x| x * pace);
         // Paroi lisse : rien de plus fin devant soi, on longe vers le détail le plus proche.
         let push = f64::from(dot(v, v).sqrt());
-        if self.ray % 5 == 0 {
+        self.tick = (self.tick + 1) % 5;
+        if self.tick == 0 {
             self.toward = if push > 0.2 { self.finer(wide(v)) } else { [0.0; 3] };
         }
         let ease = 1.0 - (-f64::from(dt) / 0.4).exp();
@@ -886,18 +978,29 @@ impl Fly {
         step = plus(step, self.slide, 1.5 * push * pace);
         // Le relief visible, donc la distance, change avec l'échelle.
         self.clearance = self.body.distance(self.at, self.unit).max(1e-15);
-        self.travel(step);
+        // Inertie : bloquée puis libérée, la caméra repart en douceur au lieu de trembler.
+        let ease = 1.0 - (-f64::from(dt) / 0.1).exp();
+        let glide = plus(self.glide, plus(step.map(|v| v / self.unit), self.glide, -1.0), ease);
+        let from = self.at;
+        self.travel(glide.map(|v| v * self.unit));
+        self.glide = plus(self.at, from, -1.0).map(|v| v / self.unit);
 
-        // Échelle de la vue, un rayon par image.
-        self.depths[self.ray] = self.probe(self.ray).ln();
-        self.ray = (self.ray + 1) % RAYS;
+        // Échelle de la vue, quelques rayons par image.
+        for _ in 0..3 {
+            self.depths[self.ray] = self.probe(self.ray).ln();
+            self.ray = (self.ray + 4) % RAYS;
+        }
         let empty = self.depths.iter().all(|d| *d > (7.9 * self.unit).ln());
         self.lost = if empty { self.lost + dt } else { 0.0 };
         let seen = (self.depths.iter().sum::<f64>() / RAYS as f64).exp();
-        let floor = self.body.floor(self.at);
-        let want = seen.clamp(2.0 * self.clearance, 30.0 * self.clearance).clamp(floor, 2.5);
-        let ease = 1.0 - (-f64::from(dt) / 0.5).exp();
-        self.unit *= ((want / self.unit).ln() * ease).exp();
+        // Le plus petit détail change d'un coup quand un autre élément devient le plus proche.
+        self.grain += (self.body.floor(self.at).ln() - self.grain) * (1.0 - (-f64::from(dt) / 0.3).exp());
+        let floor = self.grain.exp();
+        let want = seen.clamp(2.0 * self.clearance, 120.0 * self.clearance).clamp(floor, 2.5);
+        // D'autant plus vite que l'écart est grand : un zoom rapide ne la sème pas.
+        let gap = (want / self.unit).ln();
+        self.unit *= (gap * (1.0 - (-f64::from(dt) * (2.0 + 3.0 * gap.abs()).min(8.0 / gap.abs().max(1e-9))).exp())).exp();
+        self.classic += (far_look(self.unit) - self.classic) * (1.0 - (-dt / 0.9).exp());
         self.reroot();
     }
 
@@ -922,12 +1025,22 @@ impl Fly {
         let back = m.turn(plus(self.old.0, self.at, -1.0));
         self.old = (plus(m.at, back, m.k), turn(self.old.1));
         (self.at, self.cam) = (m.at, turn(self.cam));
+        (self.glide, self.slide, self.toward) = (m.turn(self.glide), m.turn(self.slide), m.turn(self.toward));
         self.edge = 3.0 + 2.0 * dd(m.at, m.at).sqrt();
         self.unit *= m.k;
         self.clearance *= m.k;
         self.depths = self.depths.map(|d| d + m.k.ln());
+        self.grain += m.k.ln();
         self.gone += m.k.ln();
         self.next = from;
+    }
+
+    /// profondeur, origine, échelle/dégagement, parois, tours
+    pub fn inner(&self) -> String {
+        let mut p = vec![[0.0; 4]; super::STOPS + TRACK];
+        self.fill(&mut p, 1.0);
+        let h = p[super::STOPS + 3];
+        format!("{:.4},{:.2},{:.2},{},{}", (self.unit.ln() - self.gone) / 2.302585, self.gone / 2.302585, self.unit / self.clearance, h[2], h[1].max(h[3]))
     }
 
     /// Direction du détail plus fin le plus proche, si l'on bute sur du lisse.
@@ -957,19 +1070,29 @@ impl Fly {
 
     /// Avance sans jamais entrer dans la matière ; contre elle, on glisse le long.
     fn travel(&mut self, step: D3) {
-        let floor = 0.15 * self.body.floor(self.at);
+        let floor = 0.15 * self.grain.exp().min(self.body.floor(self.at));
         let whole = dd(step, step).sqrt();
         if whole <= 0.0 {
             return;
         }
         let mut out = None;
+        // Au plus près permis, l'avance vers la paroi s'éteint peu à peu au lieu de buter.
+        let mut step = step;
+        if self.clearance < 3.0 * floor {
+            let away = self.away();
+            let into = (dd(step, away) / dd(away, away).max(1e-60)).min(0.0);
+            let keep = ((self.clearance / floor - 1.0) / 2.0).clamp(0.0, 1.0);
+            step = plus(step, away, -(1.0 - keep) * into);
+            out = Some(away);
+        }
+        let thin_walls = matches!(&self.body, Body::Fold(w) if w.shape.fold.inversive() || w.shape.fold == Fold::Tree);
         // Près d'une paroi mince, la distance change d'un coup : on retente plus court.
         for (i, part) in [1.0, 0.25, 0.06].into_iter().enumerate() {
             let mut step = step.map(|v| v * part * (0.4 * self.clearance / whole).min(1.0));
             for _ in 0..3 {
                 let to = plus(self.at, step, 1.0);
                 let far = dd(to, to) >= self.edge * self.edge;
-                if self.settle(to, floor, i > 0) {
+                if self.settle(to, floor, i > 0 && thin_walls) {
                     return;
                 }
                 let away = if far { self.at.map(|v| -v) } else { *out.get_or_insert_with(|| self.away()) };
@@ -980,7 +1103,7 @@ impl Fly {
         // Coincé dans un creux : on s'en décolle, le glissement fera le reste.
         let away = out.unwrap_or_else(|| self.away());
         let l = dd(away, away).sqrt().max(1e-300);
-        self.settle(plus(self.at, away, (0.3 * self.clearance).min(whole) / l), 0.0, false);
+        self.settle(plus(self.at, away, (0.03 * self.clearance).min(whole) / l), 0.0, false);
     }
     /// S'y place si l'endroit est libre. `short` : pas si court que rien n'a pu être traversé.
     fn settle(&mut self, to: D3, floor: f64, short: bool) -> bool {
@@ -1005,9 +1128,10 @@ impl Fly {
         let (o, c) = (&self.old.1, &self.cam);
         let fold = matches!(self.body, Body::Fold(_));
         // Positions comptées depuis la caméra : le 32 bits garde tous ses chiffres.
-        p[0] = [0.0; 4];
+        p[0] = [0.0, 0.0, 0.0, self.classic];
         p[1] = e(c.right, fov);
-        p[2] = e(c.up, 0.0);
+        // Plus petite profondeur visible : le détail doit suivre jusque-là.
+        p[2] = e(c.up, (0.3 * self.clearance / self.unit).clamp(1e-6, 0.02) as f32);
         p[3] = e(c.fwd, fold as u8 as f32);
         p[4] = e(thin(plus(self.old.0, self.at, -1.0)), 0.0);
         (p[5], p[6], p[7]) = (e(o.right, 0.0), e(o.up, 0.0), e(o.fwd, 0.0));
@@ -1016,7 +1140,7 @@ impl Fly {
         match &self.body {
             Body::Fold(w) => {
                 super::shape_rows(&w.shape, p);
-                let [from, flats] = w.track(self.at, self.unit, &mut p[track..]);
+                let [from, flats] = w.track(self.at, self.unit, self.clearance, &mut p[track..]);
                 p[9] = [w.shape.scale, from, 1.0, flats];
             }
             Body::Orbit(s, a, b) => {
@@ -1230,6 +1354,11 @@ fn place(k: usize) -> [f64; 2] {
     [at(k % NX, NX) * 16.0 / 9.0, at(k / NX, NY)]
 }
 impl Map {
+    /// profondeur, trajectoire, écart à la référence, tours permis, tours voulus
+    pub fn inner(&self) -> String {
+        let r = self.log_radius.exp();
+        format!("{:.4},{},{:.2},{:.0},{:.0}", self.log_radius / 2.302585, self.plan.id & 0xffff, self.off[0].hypot(self.off[1]) / r, self.level.max_iter, self.target.max_iter)
+    }
     /// Endroit le plus détaillé, en demi-hauteurs d'écran depuis le centre (essais).
     pub fn detail(&self) -> [f32; 2] {
         spin(self.detail, -self.angle).map(|v| v as f32)
@@ -1348,4 +1477,75 @@ fn vol_3d_sans_fond() {
         assert!(deepest < -20.0, "{fold:?} : pas assez profond");
     }
     assert!(bad == 0, "{bad} vols à revoir");
+}
+
+/// Ce que dessine la carte (parois puis tours) doit être la forme exacte.
+#[test]
+#[ignore]
+fn carte_fidele() {
+    use super::{Rng, infinite::Dive, trips::TRIPS};
+    for fold in [Fold::Sponge, Fold::Crystal, Fold::Octa, Fold::Icosa, Fold::Flake, Fold::Hybrid] {
+        let (mut wrong, mut total, mut worst, mut hops, mut most) = (0, 0, 0, 0, 0);
+        for seed in 0..4u64 {
+            let Some(trip) = TRIPS.iter().filter(|t| t.fold == fold).nth(seed as usize) else { continue };
+            let d = Dive::new(*trip, &mut Rng::new(seed + 1)).unwrap();
+            let at = plus(wide(d.anchor.center), wide(d.cam.pos), 1.0);
+            let mut f = Fly::new(Body::Fold(World::new(d.shape)), at, d.cam, f64::from(d.r));
+            let mut rng = Rng::new(seed + 9);
+            for i in 0..60 * 30 {
+                let before = f.clearance / f.unit;
+                f.update(1.0 / 60.0, &Hand { go: [0.0, 0.0, 1.0], speed: 5.0, ..Default::default() });
+                hops += (f.clearance / f.unit < 0.05 * before) as u32;
+                if f.clearance / f.unit < 0.05 * before {
+                    println!("  saut {fold:?} {seed} image {i} dég/éch {before:.4} -> {:.5}", f.clearance / f.unit);
+                }
+                if i % 10 != 0 {
+                    continue;
+                }
+                let Body::Fold(w) = &f.body else { unreachable!() };
+                let s = w.shape;
+                let mut out = [[0.0f32; 4]; TRACK];
+                w.track(f.at, f.unit, f.clearance, &mut out);
+                most = most.max(out[3][2] as u32);
+                let mut bad = 0;
+                for _ in 0..200 {
+                    let v = [0, 1, 2].map(|_| f64::from(rng.unit() * 2.0 - 1.0));
+                    let q = v.map(|x| x * 8.0 * f64::from(rng.unit()));
+                    let r = dd(q, q).sqrt();
+                    if r > 8.0 {
+                        continue;
+                    }
+                    let mut e = q;
+                    for i in 0..out[3][2] as usize {
+                        let w = wide([out[HEAD + i][0], out[HEAD + i][1], out[HEAD + i][2]]);
+                        let l = dd(w, w).sqrt();
+                        let (l, jump) = if l > 2.0 { (l, 10.0 - l) } else { (1.0, 0.0) };
+                        let d = dd(e, w) / l + f64::from(out[HEAD + i][3]);
+                        if d < 0.0 {
+                            e = plus(e, w, if jump == 0.0 { -2.0 * d } else { -jump } / l);
+                        }
+                    }
+                    let mut p = [0, 1, 2].map(|i| f64::from(out[i][3]) + dd(wide([out[i][0], out[i][1], out[i][2]]), e));
+                    let mut k = f64::from(out[3][0]);
+                    let mut frame = [X, Y, Z];
+                    for n in out[3][1] as usize..DEEP {
+                        if dd(p, p) > 400.0 || k * f.unit * r > 300.0 {
+                            break;
+                        }
+                        k *= turn(&s, &mut p, &mut frame, n).0;
+                    }
+                    let a = (dd(p, p).sqrt() - 1.0) / k / f.unit;
+                    let b = distance(&s, w.inside(plus(f.at, q, f.unit)), f.unit * r) / f.unit;
+                    bad += ((a - b).abs() > 0.03 * r) as u32;
+                    total += 1;
+                }
+                if bad > 6 {
+                    println!("  {fold:?} {seed} image {i} : faux {bad}, parois {}, tours {}, origine 1e{:.1}, échelle/dég {:.1}", out[3][2], out[3][1], f.gone / 2.302585, f.unit / f.clearance);
+                }
+                wrong += bad;
+                worst = worst.max(bad);
+            }
+        }
+        println!("{fold:?} : points faux {:.2} %, pire image {:.0} %, sauts de distance {hops}, parois max {most}", 100.0 * wrong as f32 / total as f32, worst as f32 / 2.0);
+    }
 }

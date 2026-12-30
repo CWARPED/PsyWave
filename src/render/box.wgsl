@@ -24,7 +24,17 @@ fn de(p: vec3f) -> f32 {
     }
     if (!free) { trap = vec4f(1e9); }
     var classic = vec4f(1e9);
-    for (var i = 0; i < select(11, i32(L.p[19].x), free); i++) {
+    let count = select(11, i32(L.p[19].x), free);
+    var before = 0.0;
+    var part = 1.0;
+    share = 1.0;
+    for (var i = 0; i < count; i++) {
+        if (free && i == count - 1) {
+            // Dernier tour : il arrive peu à peu avec la profondeur.
+            before = 0.8 * (length(z) - (abs(scale) - 1.0)) / dr / SIZE;
+            part = L.p[19].y;
+            share = part;
+        }
         if (near) {
             let o = L.p[25 + 2 * i];
             let g = L.p[26 + 2 * i];
@@ -53,7 +63,7 @@ fn de(p: vec3f) -> f32 {
             dr = dr * k * abs(scale) + 1.0;
             let folded = base + f;
             tint(folded, dr * SIZE);
-            if (i < 7) { classic = min(classic, vec4f(abs(folded * k * scale + q) * 0.5, r2 * 0.6)); }
+            if (i < 7) { classic = mix(classic, min(classic, vec4f(abs(folded * k * scale + q) * 0.5, r2 * 0.6)), part); }
             near = i + 1 < i32(L.p[19].w) && dot(e, e) < 1e-2;
             if (i + 1 < i32(L.p[19].w)) { z = L.p[27 + 2 * i].xyz + e; } else { z = folded * k * scale + q; }
             continue;
@@ -62,14 +72,15 @@ fn de(p: vec3f) -> f32 {
         z = clamp(z, vec3f(-1.0), vec3f(1.0)) * 2.0 - z;
         let r2 = dot(z, z);
         let k = 1.0 / clamp(r2, inner, 1.0);
+        let folded = z;
         z = z * k * scale + q;
         dr = dr * k * abs(scale) + 1.0;
         if (free) {
-            tint(z / abs(scale), dr * SIZE);
-            if (i < 7) { classic = min(classic, vec4f(abs(z) * 0.5, r2 * 0.6)); }
+            tint(folded, dr * SIZE);
+            if (i < 7) { classic = mix(classic, min(classic, vec4f(abs(z) * 0.5, r2 * 0.6)), part); }
         }
         else if (i < 7) { trap = min(trap, vec4f(abs(z) * 0.5, r2 * 0.6)); }
     }
     if (free) { settle_tint(classic); }
-    return 0.8 * (length(z) - (abs(scale) - 1.0)) / dr / SIZE;
+    return mix(before, 0.8 * (length(z) - (abs(scale) - 1.0)) / dr / SIZE, part);
 }

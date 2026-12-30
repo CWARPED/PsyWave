@@ -49,10 +49,12 @@ fn blend(a: f32, b: f32, k: f32) -> f32 {
 // rangé dans la longueur de la normale.
 fn enter(x: vec3f) -> vec3f {
     var q = x;
+    cut = 1e9;
     for (var i = 20; i < 20 + i32(L.p[19].z); i++) {
         let w = L.p[i];
         let l = select(1.0, length(w.xyz), dot(w.xyz, w.xyz) > 4.0);
         let d = dot(q, w.xyz) / l + w.w;
+        if (l > 4.0) { cut = min(cut, abs(d)); }
         if (d < 0.0) { q -= w.xyz / l * select(2.0 * d, 10.0 - l, l > 4.0); }
     }
     return q;
@@ -104,6 +106,7 @@ fn de(x: vec3f) -> f32 {
         p = folded(p, i);
         let q = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p));
         p = q - shift;
+        if (FOLD == 6 && (i & 1) == 0 && L.p[9].z > 0.5) { cut = min(cut, abs(q.z - 0.5 * shift.z) / (s * scale * L.p[8].w)); }
         if ((FOLD == 0 || (FOLD == 6 && (i & 1) == 0)) && q.z < 0.5 * shift.z) { p.z = q.z; }
         s *= scale;
         tint(p, s);

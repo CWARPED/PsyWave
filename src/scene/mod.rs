@@ -540,6 +540,14 @@ impl Director {
             _ => None,
         }
     }
+    /// État interne du contrôle manuel, pour repérer la cause d'un saut d'image (essais).
+    pub fn inner(&self) -> String {
+        match self.layer().map(|l| &l.scene) {
+            Some(Scene::Fly(f)) => f.inner(),
+            Some(Scene::Map(m)) => m.inner(),
+            _ => String::new(),
+        }
+    }
     /// Endroit le plus détaillé d'une carte 2D (essais).
     pub fn detail(&self) -> Option<[f32; 2]> {
         match &self.layer()?.scene {

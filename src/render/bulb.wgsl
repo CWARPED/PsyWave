@@ -20,7 +20,17 @@ fn de(p: vec3f) -> f32 {
         weight = 0.0;
     }
     var classic = vec4f(1e9);
-    for (var i = 0; i < select(8, i32(L.p[19].x), free); i++) {
+    let count = select(8, i32(L.p[19].x), free);
+    var before = 0.0;
+    var part = 1.0;
+    share = 1.0;
+    for (var i = 0; i < count; i++) {
+        if (free && i == count - 1) {
+            // Dernier tour : il arrive peu à peu avec la profondeur.
+            before = 0.5 * log(max(r, 1e-9)) * r / dr;
+            part = L.p[19].y;
+            share = part;
+        }
         r = length(z);
         if (r > 2.0) { break; }
         let theta = acos(clamp(z.z / max(r, 1e-9), -1.0, 1.0)) * power + twist;
@@ -36,9 +46,9 @@ fn de(p: vec3f) -> f32 {
         } else {
             z = rp * r * vec3f(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta)) + c;
         }
-        if (free) { tint(z, dr); classic = min(classic, vec4f(abs(z), dot(z, z))); } else { trap = min(trap, vec4f(abs(z), dot(z, z))); }
+        if (free) { tint(z, dr); classic = mix(classic, min(classic, vec4f(abs(z), dot(z, z))), part); } else { trap = min(trap, vec4f(abs(z), dot(z, z))); }
     }
     if (free) { settle_tint(classic); }
-    return 0.5 * log(max(r, 1e-9)) * r / dr;
+    return mix(before, 0.5 * log(max(r, 1e-9)) * r / dr, part);
 }
 

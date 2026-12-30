@@ -19,7 +19,17 @@ fn de(p: vec3f) -> f32 {
     }
     var r2 = dot(q, q);
     var classic = vec4f(1e9);
-    for (var i = 0; i < select(11, i32(L.p[19].x), free); i++) {
+    let count = select(11, i32(L.p[19].x), free);
+    var before = 0.0;
+    var part = 1.0;
+    share = 1.0;
+    for (var i = 0; i < count; i++) {
+        if (free && i == count - 1) {
+            // Dernier tour : il arrive peu à peu avec la profondeur.
+            before = 0.25 * log(max(r2, 1e-9)) * sqrt(r2) / d2;
+            part = L.p[19].y;
+            share = part;
+        }
         // Dérivée au carré, ou simple en vol libre : au fond, son carré déborderait.
         d2 *= select(4.0 * r2, 2.0 * sqrt(r2), free);
         if (near) {
@@ -30,12 +40,12 @@ fn de(p: vec3f) -> f32 {
         if (free && i + 1 < i32(L.p[19].w) && (near || dot(e, e) < 1e-2)) { q = L.p[26 + i] + e; }
         else { q = vec4f(q.x * q.x - dot(q.yzw, q.yzw), 2.0 * q.x * q.yzw) + c; }
         r2 = dot(q, q);
-        if (free) { tint(q.xyz, d2); classic = min(classic, vec4f(abs(q.xyz), r2)); } else { trap = min(trap, vec4f(abs(q.xyz), r2)); }
+        if (free) { tint(q.xyz, d2); classic = mix(classic, min(classic, vec4f(abs(q.xyz), r2)), part); } else { trap = min(trap, vec4f(abs(q.xyz), r2)); }
         if (r2 > 64.0) { break; }
     }
     if (free) {
         settle_tint(classic);
-        return 0.25 * log(max(r2, 1e-9)) * sqrt(r2) / d2;
+        return mix(before, 0.25 * log(max(r2, 1e-9)) * sqrt(r2) / d2, part);
     }
     return 0.25 * log(max(r2, 1e-9)) * sqrt(r2 / max(d2, 1e-12));
 }

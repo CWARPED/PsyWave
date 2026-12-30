@@ -315,7 +315,7 @@ impl Renderer {
         let before = std::cell::RefCell::new(vec![]);
         let solid = |label, de: &str| {
             let sheet = label == "grottes";
-            let m = module(label, format!("{common}const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")));
+            let m = module(label, format!("{common}const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\nvar<private> share: f32 = 1.0;\nvar<private> cut: f32 = 1e9;\n{de}{}", include_str!("march.wgsl")));
             before.borrow_mut().push(["ahead", "trace", "dim"].map(|e| pipeline(label, &scene_layout, &m, e, HDR)));
             pipeline(label, &scene_layout, &m, "fs", HDR)
         };
