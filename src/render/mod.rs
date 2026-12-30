@@ -305,14 +305,15 @@ impl Renderer {
             pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR)
         };
         let solid = |label, de: &str| {
-            scene(label, &format!("var<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
+            let sheet = label == "grottes";
+            scene(label, &format!("const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
         };
         let fold = |n: i32| {
             solid("repliée", &format!("const FOLD: i32 = {n};\n{}", include_str!("kifs.wgsl")))
         };
         let inversion = |bubbles: bool| {
             let src = include_str!("inversion.wgsl");
-            solid("inversion", &format!("const BUBBLES: bool = {bubbles};\n{src}"))
+            solid(if bubbles { "bulles" } else { "grottes" }, &format!("const BUBBLES: bool = {bubbles};\n{src}"))
         };
         let res = module("lissage", format!("{common}{}", include_str!("resolve.wgsl")));
         let post_m = module("finition", include_str!("post.wgsl").into());

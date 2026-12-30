@@ -63,9 +63,11 @@ fn sky(dir: vec3f) -> vec3f {
         fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
-        if (dist < cone * t * 0.6 / L.color.z) { hit = true; break; }
+        let limit = cone * t * 0.6 / L.color.z;
+        if (dist < limit) { hit = true; break; }
         t += dist;
-        steps += 1.0;
+        // Le dernier pas compte peu à peu : un compte entier dessinerait des arcs.
+        steps += clamp(dist / max(limit, 1e-9) - 1.0, 0.0, 1.0);
         if (t > t_max) { break; }
     }
     let glow_col = mix(L.glow.rgb, palette(L.color.x + 0.5), 0.5);
@@ -81,7 +83,14 @@ fn sky(dir: vec3f) -> vec3f {
     _ = map(p);
     painting = false;
     let tr = trap;
-    let n = normal(p, eps);
+    var n: vec3f;
+    if (SHEET) {
+        // Paroi sans épaisseur : on mesure devant elle, jamais à cheval sur ses deux faces.
+        n = normal(p - rd * eps * 2.0, eps);
+        n = normal(p + n * eps * 2.5, eps);
+    } else {
+        n = normal(p, eps);
+    }
     // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
     let la = L.jitter.z * 0.07;
     let sun = select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), dive);
@@ -90,13 +99,16 @@ fn sky(dir: vec3f) -> vec3f {
     var s = eps * 4.0;
     // Ombres désactivées : une pénombre moyenne garde le relief lisible.
     if (L.color.w < 0.5) { shadow = 0.7; s = 9.0; }
-    for (var i = 0; i < 28; i++) {
+    // Pas un peu différents à chaque pixel et à chaque image : le lissage efface les paliers.
+    let grain = fract(52.982919 * fract(dot(frag.xy + 37.0 * L.jitter.xy, vec2f(0.06711056, 0.00583715))));
+    s *= 1.0 + grain;
+    for (var i = 0; i < 32; i++) {
         if (s > 1.5) { break; }
         let q = p + n * eps * 2.0 + sun * s;
         let h = map(q);
         shadow = min(shadow, 14.0 * h / s);
         if (shadow < 0.01) { break; }
-        s += clamp(h, eps, 0.2);
+        s += clamp(h * (0.6 + 0.4 * grain), eps, 0.2);
     }
     shadow = clamp(shadow, 0.0, 1.0);
     var ao = 0.0;
@@ -122,7 +134,7 @@ fn sky(dir: vec3f) -> vec3f {
     let rim = pow(1.0 - head, 4.0);
     let beat = 1.0 + 0.35 * L.music.x;
 
-    var col = albedo * diff * vec3f(1.0, 0.94, 0.85) * 1.9;
+    var col = albedo * diff * vec3f(1.0, 0.94, 0.85) * select(1.9, 1.15, SHEET);
     col += albedo * ao * mix(L.pal[1].rgb, vec3f(0.45, 0.5, 0.6), 0.6) * 0.9;
     col += albedo * head * ao * 0.7 / (1.0 + 2.5 * t * t) * beat;
     col += L.glow.rgb * spec * (0.5 + 2.2 * L.music.z);

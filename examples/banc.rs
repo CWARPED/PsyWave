@@ -38,6 +38,10 @@ fn main() {
     }
     d.cycle.auto = only.is_none();
     // Essai d'une plongée précise : PSYWAVE_TRIP=numéro.
+    // Finesse 3D : DETAIL=1.6 ; palette de départ : PALETTE=2.
+    let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
+    r.quality.detail = env("DETAIL").unwrap_or(1.0);
+    d.set_palette(env("PALETTE").unwrap_or(0.0) as usize);
     // Pire cas pour les flashs : tous les curseurs au maximum.
     if std::env::var_os("MAXI").is_some() {
         d.intensity = 1.5;
