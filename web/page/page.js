@@ -1,0 +1,298 @@
+import init, { App, names, codes, palettes, defaults, first_solid } from './psywave_web.js';
+
+const $ = (id) => document.getElementById(id);
+const canvas = $('image');
+const options = new URLSearchParams(location.search);
+const graine = Number(options.get('graine')) || Date.now() % 2 ** 32;
+let app, contexte, source;
+
+// ---------- messages et commandes qui s'effacent
+let finMessage;
+function dire(texte, secondes = 2) {
+  $('message').textContent = texte;
+  $('message').hidden = false;
+  clearTimeout(finMessage);
+  if (secondes) finMessage = setTimeout(() => ($('message').hidden = true), secondes * 1000);
+}
+let repos;
+function reveil() {
+  document.body.classList.remove('calme');
+  clearTimeout(repos);
+  repos = setTimeout(() => {
+    const occupe = !$('accueil').hidden || !$('panneau').hidden || $('barre').contains(document.activeElement) && document.activeElement.matches('select, :focus-visible');
+    if (!occupe) document.body.classList.add('calme');
+  }, 2500);
+}
+addEventListener('pointermove', reveil);
+addEventListener('pointerdown', reveil);
+
+// ---------- son
+function arreter() {
+  if (!source) return;
+  source.noeud.disconnect();
+  source.flux?.getTracks().forEach((p) => p.stop());
+  $('lecteur').pause();
+  $('lecteur').hidden = true;
+  source = null;
+}
+async function ecouter(type, fichier) {
+  // Le contexte audio doit naître pendant le clic, sinon le navigateur le bloque.
+  if (!contexte) {
+    contexte = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' });
+    contexte.pret = contexte.audioWorklet.addModule('son.js');
+  }
+  contexte.resume();
+  let flux = null;
+  const brut = { echoCancellation: false, noiseSuppression: false, autoGainControl: false };
+  if (type === 'onglet') {
+    if (!navigator.mediaDevices?.getDisplayMedia) throw "Ce navigateur ne partage pas le son d'un onglet.";
+    // Sans cela, Chrome passe sur l'onglet partagé et PsyWave, caché, s'arrête.
+    const suivi = window.CaptureController ? new CaptureController() : undefined;
+    suivi?.setFocusBehavior?.('no-focus-change');
+    flux = await navigator.mediaDevices.getDisplayMedia({
+      video: true, // une taille imposée ici ferait ignorer « no-focus-change »
+      audio: { ...brut, suppressLocalAudioPlayback: false },
+      controller: suivi,
+      systemAudio: 'include',
+      selfBrowserSurface: 'exclude',
+    });
+    // L'image partagée ne sert pas : la plus légère possible.
+    flux.getVideoTracks()[0]?.applyConstraints({ width: 160, frameRate: 1 }).catch(() => {});
+    if (!flux.getAudioTracks().length) {
+      flux.getTracks().forEach((p) => p.stop());
+      throw "Pas de son reçu : choisissez un onglet et cochez « Partager l'audio ».";
+    }
+  } else if (type === 'micro') {
+    flux = await navigator.mediaDevices.getUserMedia({ audio: brut });
+  }
+  await contexte.pret;
+  arreter();
+  let entree;
+  if (flux) {
+    entree = contexte.createMediaStreamSource(new MediaStream(flux.getAudioTracks()));
+    flux.getAudioTracks()[0].onended = () => {
+      if (source?.flux === flux) { arreter(); dire('Partage du son arrêté', 4); }
+    };
+  } else {
+    const l = $('lecteur');
+    if (l.src) URL.revokeObjectURL(l.src);
+    l.src = URL.createObjectURL(fichier);
+    l.hidden = false;
+    // Un lecteur ne se branche qu'une fois.
+    entree = l.noeud ??= contexte.createMediaElementSource(l);
+    entree.connect(contexte.destination);
+    await l.play();
+  }
+  const noeud = new AudioWorkletNode(contexte, 'ecoute', { numberOfOutputs: 1 });
+  noeud.port.onmessage = ({ data }) => source?.ecoute === noeud && app.hear(data);
+  entree.connect(noeud);
+  // Sortie muette : sans elle, certains navigateurs ne font pas tourner le nœud.
+  noeud.connect(contexte.destination);
+  app.listen(type === 'micro');
+  source = { type, flux, noeud: entree, ecoute: noeud };
+}
+async function choisir(type, fichier) {
+  if (type === 'fichier' && !fichier) return $('choix').click();
+  try {
+    if (type === 'rien') arreter();
+    else await ecouter(type, fichier);
+    $('accueil').hidden = true;
+    $('barre').hidden = false;
+    reveil();
+  } catch (e) {
+    const refus = e?.name === 'NotAllowedError';
+    if (!refus) console.warn(e);
+    dire(typeof e === 'string' ? e : refus ? 'Accès au son refusé' : e?.name === 'NotFoundError' ? 'Aucun micro trouvé' : 'Son illisible', 5);
+  }
+}
+for (const b of document.querySelectorAll('[data-son]')) b.onclick = () => choisir(b.dataset.son);
+// Firefox et Safari partagent l'image d'un onglet, jamais son son.
+if (!navigator.mediaDevices?.getSupportedConstraints?.().suppressLocalAudioPlayback) {
+  const b = document.querySelector('[data-son=onglet]');
+  b.disabled = true;
+  b.querySelector('small').textContent = 'Seulement avec Chrome ou Edge';
+}
+$('choix').onchange = (e) => { if (e.target.files[0]) choisir('fichier', e.target.files[0]); e.target.value = ''; };
+addEventListener('dragover', (e) => e.preventDefault());
+addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer.files[0];
+  if (f && app) choisir('fichier', f);
+});
+
+// ---------- réglages : même texte « clé = valeur » que l'appli PC, gardé par le navigateur
+const lire = (texte) => Object.fromEntries(texte.split('\n').filter(Boolean).map((l) => {
+  const i = l.indexOf('=');
+  return [l.slice(0, i).trim(), l.slice(i + 1).trim()];
+}));
+const ecrire = (r) => Object.entries(r).map(([k, v]) => `${k} = ${v}`).join('\n');
+const IMAGE = ['resolution_auto', 'resolution', 'images_max', 'details_3d', 'ombres', 'halo', 'luminosite', 'contraste', 'saturation'];
+let reglages = {};
+function regler(changes) {
+  // La palette a pu avancer toute seule : on part de l'état réel.
+  app.configure(ecrire({ ...lire(app.settings()), ...changes }));
+  reglages = lire(app.settings());
+  try { localStorage.setItem('psywave', app.settings()); } catch { /* navigation privée */ }
+  montrer();
+}
+const champs = () => document.querySelectorAll('[data-cle]');
+function montrer() {
+  for (const c of champs()) {
+    const v = reglages[c.dataset.cle];
+    if (c.type === 'checkbox') c.checked = v === 'true';
+    else c.value = v;
+    if (c.type === 'range') {
+      const n = Number(v);
+      c.nextElementSibling.textContent = c.dataset.unite === 's'
+        ? (n < 60 ? `${n} s` : `${Math.floor(n / 60)} min${n % 60 ? ' ' + (n % 60) : ''}`)
+        : `${Math.round(n * 100)} %`;
+    }
+  }
+  const auto = reglages.resolution_auto === 'true';
+  document.querySelector('[data-cle=resolution]').parentElement.hidden = auto;
+  const exclues = reglages.fractales_exclues.split(' ');
+  for (const c of document.querySelectorAll('[data-code]')) c.checked = !exclues.includes(c.dataset.code);
+}
+function preparer(noms) {
+  const p = document.querySelector('[data-cle=palette]');
+  palettes().forEach((n, i) => p.append(new Option(n, i)));
+  const code = codes();
+  noms.forEach((n, i) => {
+    const l = document.createElement('label');
+    const c = Object.assign(document.createElement('input'), { type: 'checkbox' });
+    c.dataset.code = code[i];
+    c.onchange = () => regler({ fractales_exclues: [...document.querySelectorAll('[data-code]:not(:checked)')].map((x) => x.dataset.code).join(' ') });
+    l.append(c, n.replace(/ infini.*/, ''));
+    $('cycle').append(l);
+  });
+  for (const c of champs()) {
+    c.oninput = () => regler({ [c.dataset.cle]: c.type === 'checkbox' ? c.checked : c.value });
+    // Le clavier revient aux raccourcis après un choix à la souris.
+    c.onpointerup = () => c.tagName !== 'SELECT' && c.blur();
+    if (c.tagName === 'SELECT') c.onchange = () => c.blur();
+  }
+  $('b-defaut').onclick = () => {
+    const d = lire(defaults());
+    regler(Object.fromEntries(IMAGE.map((k) => [k, d[k]])));
+  };
+  let garde = null;
+  try { garde = localStorage.getItem('psywave'); } catch { /* navigation privée */ }
+  regler(garde ? lire(garde) : {});
+}
+const bascule = (cle, oui, non) => {
+  const v = reglages[cle] !== 'true';
+  regler({ [cle]: v });
+  dire(v ? oui : non);
+};
+
+// ---------- commandes
+const actions = {
+  ' ': () => dire(app.next()),
+  n: () => { app.dive_again(); dire('Plongée suivante'); },
+  Tab: () => { app.set_solid(!app.solid()); dire(app.solid() ? 'Mode 3D' : 'Mode 2D'); },
+  p: () => { regler({ palette: (Number(lire(app.settings()).palette) + 1) % palettes().length }); dire('Palette : ' + palettes()[reglages.palette]); },
+  c: () => bascule('couleurs_evolutives', 'Couleurs évolutives', 'Couleurs fixes'),
+  d: () => bascule('mode_doux', 'Mode doux activé', 'Mode doux désactivé'),
+  f: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => dire('Plein écran refusé')),
+  i: () => ($('mesures').hidden = !$('mesures').hidden),
+  m: () => { $('panneau').hidden = !$('panneau').hidden; reglages = lire(app.settings()); montrer(); reveil(); },
+  s: () => { $('accueil').hidden = !$('accueil').hidden; $('barre').hidden = false; reveil(); },
+  Escape: () => ($('panneau').hidden = true),
+  h: () => dire('Espace autre fractale · N plongée suivante · Tab 2D/3D · M réglages · S son · P palette · C couleurs · D doux · F plein écran · I mesures', 7),
+};
+addEventListener('keydown', (e) => {
+  if (!app || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  // Tab et Espace servent d'abord à parcourir l'accueil et le panneau ouverts.
+  const libre = $('accueil').hidden && $('panneau').hidden;
+  if (!libre && (e.key === 'Tab' || e.key === ' ')) return;
+  const a = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+  if (a) { e.preventDefault(); a(); }
+});
+const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
+for (const [id, touche] of Object.entries(boutons)) $(id).onclick = (e) => { actions[touche](); e.currentTarget.blur(); };
+canvas.addEventListener('pointerdown', () => ($('panneau').hidden = true));
+
+// ---------- image
+function taille() {
+  const d = devicePixelRatio || 1;
+  return [Math.round(innerWidth * d), Math.round(innerHeight * d)];
+}
+/** Images par seconde de l'écran, d'après l'écart le plus courant entre deux images. */
+function cadence() {
+  return new Promise((fini) => {
+    const t = [];
+    const suite = (now) => {
+      t.push(now);
+      if (t.length < 40) return requestAnimationFrame(suite);
+      const e = t.slice(1).map((x, i) => x - t[i]).sort((a, b) => a - b);
+      fini(1000 / e[e.length >> 1]);
+    };
+    requestAnimationFrame(suite);
+  });
+}
+
+async function demarrer() {
+  await init();
+  const hz = await cadence();
+  [canvas.width, canvas.height] = taille();
+  const noms = names();
+  const solides = first_solid();
+  const premiere = Number(options.get('fractale') ?? noms.indexOf('Cristal infini'));
+  const debut = performance.now();
+  app = await App.open(canvas, graine, premiere, options.has('webgl'));
+  app.pace(hz);
+  console.info(`PsyWave : ${app.backend()} | ${canvas.width}x${canvas.height} | ${hz.toFixed(0)} Hz | ouvert en ${(performance.now() - debut).toFixed(0)} ms`);
+
+  const groupes = ['2D', '3D'].map((label) => Object.assign(document.createElement('optgroup'), { label }));
+  noms.forEach((n, i) => groupes[+(i >= solides)].append(new Option(n, i)));
+  $('fractale').append(...groupes);
+  $('fractale').onchange = (e) => { app.show(Number(e.target.value)); e.target.blur(); };
+
+  preparer(noms);
+
+  // Destinations 2D : une recherche à la fois, dans un autre fil.
+  const chercheur = new Worker('destinations.js', { type: 'module' });
+  let libre = false;
+  chercheur.onmessage = ({ data }) => {
+    if (data.plan) app.plan(data.formule, data.plan);
+    libre = true;
+  };
+  chercheur.postMessage({ graine });
+
+  let redim = false;
+  addEventListener('resize', () => (redim = true));
+  let affiche = -1, derniere = 0, prochaine = 0;
+  const image = (now) => {
+    requestAnimationFrame(image);
+    if (redim) {
+      redim = false;
+      app.resize(...([canvas.width, canvas.height] = taille()));
+    }
+    const limite = Number(reglages.images_max);
+    if (limite && limite < hz - 5) {
+      // Marge d'un quart d'image : les horloges ne tombent jamais tout à fait juste.
+      if (now < prochaine - 250 / hz) return;
+      prochaine = Math.max(prochaine + 1000 / limite, now);
+    }
+    app.pace(limite ? Math.min(limite, hz) : hz);
+    app.frame(now);
+    if (libre) {
+      const formule = app.wants();
+      if (formule >= 0) { libre = false; chercheur.postMessage({ formule }); }
+    }
+    if (app.kind() !== affiche) $('fractale').value = affiche = app.kind();
+    if (now - derniere > 500) {
+      derniere = now;
+      $('echelle').textContent = reglages.resolution_auto === 'true' ? `${Math.round(app.scale() * 100)} %` : '';
+      if (!$('mesures').hidden) $('mesures').textContent = app.stats();
+    }
+  };
+  requestAnimationFrame(image);
+  // Pour les essais automatiques.
+  window.psywave = { app, etat: () => ({ stats: app.stats(), entend: app.hears(), source: source?.type ?? null }) };
+}
+demarrer().catch((e) => {
+  console.error(e);
+  $('accueil').hidden = true;
+  dire("PsyWave ne peut pas s'afficher ici. Essayez Chrome ou Edge à jour, avec l'accélération graphique activée.", 0);
+});

@@ -274,3 +274,30 @@ fn une_seule_fractale_2d_repart_ailleurs_sans_changer() {
     assert!(restarts >= 2, "{restarts}");
     d.next();
 }
+
+#[test]
+fn plongee_suivante_garde_la_fractale() {
+    for kind in Kind::ALL {
+        let mut d = Director::starting(5, kind);
+        d.cycle.auto = false;
+        let mut serial = 0;
+        for tour in 0..6 {
+            d.dive_again();
+            let mut seen = 0;
+            // Une destination 2D peut demander quelques secondes de calcul.
+            for _ in 0..40_000 {
+                let v = d.update(1.0 / 60.0, &Features::default());
+                assert_eq!(d.kind(), kind);
+                seen = v.layers.iter().flatten().map(|l| l.serial).max().unwrap();
+                if seen > serial && v.layers.iter().flatten().count() == 1 {
+                    break;
+                }
+                if !kind.solid() {
+                    std::thread::sleep(std::time::Duration::from_micros(500));
+                }
+            }
+            assert!(seen > serial, "{kind:?} : rien de nouveau au tour {tour}");
+            serial = seen;
+        }
+    }
+}

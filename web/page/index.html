@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PsyWave</title>
+<style>
+  :root { color-scheme: dark; --accent: #4096be; }
+  * { box-sizing: border-box; }
+  body { margin: 0; height: 100vh; overflow: hidden; background: #000; color: #ebebeb; font: 16px system-ui, sans-serif; }
+  body.calme { cursor: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; }
+  button, select { font: inherit; color: inherit; background: #2a2e38; border: 0; border-radius: 9px; padding: 9px 15px; cursor: pointer; }
+  button:hover, select:hover { background: #3a404d; }
+  button:disabled { opacity: .5; cursor: default; }
+  :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+  .boite { background: rgb(14 16 22 / .88); border-radius: 14px; }
+  #accueil { position: fixed; inset: 0; margin: auto; width: min(430px, 92vw); height: fit-content; padding: 26px; }
+  #accueil h1 { margin: 0 0 4px; font-size: 28px; }
+  #accueil p { margin: 0 0 16px; color: #b9bec9; line-height: 1.4; }
+  #accueil button { display: block; width: 100%; margin-bottom: 9px; padding: 12px 16px; text-align: left; }
+  #accueil small { display: block; color: #a4aab6; font-size: 13px; margin-top: 2px; }
+  #accueil .note { margin: 8px 0 0; font-size: 13px; }
+  #barre { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 10px; max-width: 96vw; transition: opacity .4s; }
+  .calme #barre { opacity: 0; pointer-events: none; }
+  #lecteur { height: 40px; }
+  #message, #mesures { position: fixed; top: 22px; padding: 10px 18px; background: rgb(0 0 0 / .6); border-radius: 10px; }
+  #message { left: 50%; transform: translateX(-50%); max-width: 90vw; text-align: center; }
+  #mesures { left: 22px; font-size: 14px; max-width: 90vw; }
+  #panneau { position: fixed; top: 20px; right: 20px; width: min(370px, calc(100vw - 40px)); max-height: calc(100vh - 130px); overflow-y: auto; padding: 6px 18px 18px; font-size: 15px; }
+  .calme #panneau { opacity: 1; }
+  #panneau h2 { font-size: 16px; margin: 18px 0 8px; }
+  #panneau header { display: flex; justify-content: space-between; align-items: center; position: sticky; top: -6px; background: rgb(14 16 22); margin: 0 -18px; padding: 8px 18px; }
+  #panneau header h2 { margin: 0; font-size: 18px; }
+  #panneau label { display: flex; align-items: center; gap: 9px; min-height: 32px; }
+  #panneau label > span:first-child { width: 92px; }
+  #panneau input[type=range] { flex: 1; min-width: 0; accent-color: var(--accent); }
+  #panneau input[type=checkbox] { width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+  #panneau output { min-width: 62px; white-space: nowrap; text-align: right; color: #b9bec9; }
+  #panneau select { flex: 1; padding: 6px 10px; }
+  #panneau button { padding: 7px 12px; }
+  #cycle { columns: 2; }
+  #cycle label { min-height: 28px; break-inside: avoid; }
+  .discret { color: #a4aab6; font-size: 13px; margin: 4px 0; }
+  [hidden] { display: none !important; }
+</style>
+<canvas id="image"></canvas>
+<div id="mesures" hidden></div>
+<div id="message" role="status" hidden></div>
+<main id="accueil" class="boite">
+  <h1>PsyWave</h1>
+  <p>Des fractales pilotées par votre musique.</p>
+  <button data-son="onglet">Son d'un onglet<small>YouTube, Spotify Web… Cochez « Partager l'audio »</small></button>
+  <button data-son="micro">Micro<small>La musique de la pièce</small></button>
+  <button data-son="fichier">Fichier audio<small>Ou glissez-le sur la page</small></button>
+  <button data-son="rien">Sans musique</button>
+  <p class="note">⚠ Épilepsie photosensible : images en mouvement et variations de lumière. Mode doux : touche D.</p>
+</main>
+<nav id="barre" class="boite" hidden>
+  <button id="b-son">Son</button>
+  <button id="b-mode">2D / 3D</button>
+  <select id="fractale" aria-label="Fractale"></select>
+  <button id="b-suite" title="Même fractale, autre trajet (N)">Plongée suivante</button>
+  <button id="b-reglages">Réglages</button>
+  <button id="b-plein">Plein écran</button>
+  <audio id="lecteur" controls loop hidden></audio>
+</nav>
+<aside id="panneau" class="boite" aria-label="Réglages" hidden>
+  <header><h2>Réglages</h2><button id="b-fermer" aria-label="Fermer">×</button></header>
+  <h2>Image</h2>
+  <label><input type="checkbox" data-cle="resolution_auto">Résolution automatique <output id="echelle"></output></label>
+  <label><span>Résolution</span><input type="range" data-cle="resolution" min="0.3" max="1" step="0.05"><output></output></label>
+  <label><span>Images/s</span><select data-cle="images_max"><option value="0">Celles de l'écran</option><option>120</option><option>60</option><option>30</option></select></label>
+  <label><span>Détails 3D</span><select data-cle="details_3d"><option value="0.5">Légers</option><option value="1">Normaux</option><option value="1.6">Fins</option></select></label>
+  <label><input type="checkbox" data-cle="ombres">Ombres 3D</label>
+  <label><span>Halo</span><input type="range" data-cle="halo" min="0" max="2" step="0.1"><output></output></label>
+  <label><span>Luminosité</span><input type="range" data-cle="luminosite" min="0.6" max="1.4" step="0.05"><output></output></label>
+  <label><span>Contraste</span><input type="range" data-cle="contraste" min="0.7" max="1.5" step="0.05"><output></output></label>
+  <label><span>Saturation</span><input type="range" data-cle="saturation" min="0" max="1.6" step="0.05"><output></output></label>
+  <button id="b-defaut">Réglages d'image par défaut</button>
+  <h2>Couleurs</h2>
+  <label><span>Palette</span><select data-cle="palette"></select></label>
+  <label><input type="checkbox" data-cle="couleurs_evolutives">Couleurs évolutives</label>
+  <label><span>Une palette</span><input type="range" data-cle="palette_secondes" data-unite="s" min="5" max="120" step="5"><output></output></label>
+  <label><span>Réaction</span><input type="range" data-cle="intensite" min="0" max="1.5" step="0.05"><output></output></label>
+  <label><input type="checkbox" data-cle="mode_doux">Mode doux</label>
+  <h2>Cycle</h2>
+  <label><input type="checkbox" data-cle="changement_auto">Changer automatiquement</label>
+  <label><span>Toutes les</span><input type="range" data-cle="changement_secondes" data-unite="s" min="10" max="600" step="10"><output></output></label>
+  <label><input type="checkbox" data-cle="changement_passages_forts">Plus tôt sur un passage fort</label>
+  <p class="discret">Fractales du cycle :</p>
+  <div id="cycle"></div>
+</aside>
+<input id="choix" type="file" accept="audio/*" hidden>
+<script type="module" src="page.js"></script>
+</html>

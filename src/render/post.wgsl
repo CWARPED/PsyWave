@@ -3,6 +3,7 @@ struct Post {
     mixing: vec4f,  // fondu 0..1, couche 0 présente, couche 1 présente, mode doux
     fx: vec4f,      // accent, rayon de l'onde, force de l'onde, temps
     misc: vec4f,    // durée de l'image, remise à zéro, halo, luminosité
+    look: vec4f,    // contraste, saturation
 };
 @group(0) @binding(0) var<uniform> P: Post;
 @group(0) @binding(1) var a: texture_2d<f32>;
@@ -69,7 +70,7 @@ fn tonemap(x: vec3f) -> vec3f {
     }
     now /= 240.0;
     if (before.z < 0.5 || P.misc.y > 0.5) { return vec4f(1.0, now, 1.0, 1.0); }
-    let band = select(0.035, 0.012, P.mixing.w > 0.5) / max(P.misc.w * P.misc.w, 1.0);
+    let band = select(0.035, 0.012, P.mixing.w > 0.5) / (max(P.misc.w * P.misc.w, 1.0) * max(P.look.x, 1.0));
     let shown = clamp(now, before.y - band, before.y + band);
     let slow = before.y + (shown - before.y) * (1.0 - exp(-P.misc.x / 0.35));
     let gain = clamp(shown / max(now, 0.004), 0.35, 1.5);
@@ -89,7 +90,9 @@ fn tonemap(x: vec3f) -> vec3f {
     col *= 1.0 + 0.16 * P.fx.x;
     col *= 1.0 - 0.13 * dot(q, q) * 0.45;
     col = tonemap(col) * min(gain, 1.0) + tonemap(col * max(gain, 1.0)) - tonemap(col);
-    col = min(col * P.misc.w, vec3f(1.0));
+    col *= P.misc.w;
+    if (P.look.x != 1.0) { col = 0.18 * pow(max(col, vec3f(1e-6)) / 0.18, vec3f(P.look.x)); }
+    col = clamp(mix(vec3f(lum(col)), col, P.look.y), vec3f(0.0), vec3f(1.0));
     col = select(1.055 * pow(max(col, vec3f(0.0)), vec3f(1.0 / 2.4)) - 0.055, col * 12.92, col < vec3f(0.0031308));
     // Tramage : évite les bandes dans les dégradés sombres.
     let g = fract(52.9829189 * fract(dot(frag.xy + 5.588 * floor(P.fx.w * 60.0 % 64.0), vec2f(0.06711056, 0.00583715))));

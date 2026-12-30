@@ -11,6 +11,12 @@ use std::sync::{Arc, mpsc};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const ORBIT_MAX: usize = 10_004;
+/// WebGL ne sait pas lire de tampon : la trajectoire passe par une texture de cette largeur.
+const ORBIT_ROW: usize = 1024;
+const ORBIT_BUFFER: &str = "@group(0) @binding(1) var<storage, read> orbit: array<vec2f>;
+fn orbit_at(i: u32) -> vec2f { return orbit[i]; }\n";
+const ORBIT_TEXTURE: &str = "@group(0) @binding(1) var orbit: texture_2d<f32>;
+fn orbit_at(i: u32) -> vec2f { return textureLoad(orbit, vec2i(i32(i & 1023u), i32(i >> 10u)), 0).xy; }\n";
 const MIPS: usize = 6;
 const TIMERS: usize = 5;
 
@@ -33,6 +39,7 @@ struct PostUniform {
     mixing: [f32; 4],
     fx: [f32; 4],
     misc: [f32; 4],
+    look: [f32; 4],
 }
 
 pub struct Gpu {
@@ -42,32 +49,57 @@ pub struct Gpu {
     pub queue: wgpu::Queue,
 }
 impl Gpu {
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn open(
         instance: wgpu::Instance,
         surface: Option<&wgpu::Surface<'_>>,
     ) -> Result<Self, String> {
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: surface,
-            ..Default::default()
-        }))
-        .map_err(|e| format!("Aucune carte graphique utilisable : {e}"))?;
-        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+        pollster::block_on(Self::request(instance, surface))
+    }
+
+    pub async fn request(
+        instance: wgpu::Instance,
+        surface: Option<&wgpu::Surface<'_>>,
+    ) -> Result<Self, String> {
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions {
+                power_preference: wgpu::PowerPreference::HighPerformance,
+                compatible_surface: surface,
                 ..Default::default()
-            },
-            ..Default::default()
-        }))
-        .map_err(|e| format!("Ouverture de la carte graphique : {e}"))?;
+            })
+            .await
+            .map_err(|e| format!("Aucune carte graphique utilisable : {e}"))?;
+        let base = if adapter.get_info().backend == wgpu::Backend::Gl {
+            wgpu::Limits::downlevel_webgl2_defaults()
+        } else {
+            wgpu::Limits::default()
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+                required_limits: wgpu::Limits {
+                    max_texture_dimension_2d: adapter.limits().max_texture_dimension_2d,
+                    ..base
+                },
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| format!("Ouverture de la carte graphique : {e}"))?;
         Ok(Self { instance, adapter, device, queue })
     }
 }
 
+enum Orbit {
+    Buffer(wgpu::Buffer),
+    Texture(wgpu::Texture),
+}
+fn has_buffers(device: &wgpu::Device) -> bool {
+    device.limits().max_storage_buffers_per_shader_stage > 0
+}
+
 struct Slot {
     uniform: wgpu::Buffer,
-    orbit: wgpu::Buffer,
+    orbit: Orbit,
     scene_bg: [wgpu::BindGroup; 2],
     raw: wgpu::TextureView,
     hist: [wgpu::TextureView; 2],
@@ -106,17 +138,21 @@ pub struct Quality {
     pub shadows: bool,
     pub glow: f32,
     pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
 }
 impl Default for Quality {
     fn default() -> Self {
-        Self { detail: 1.0, shadows: true, glow: 1.0, brightness: 1.0 }
+        Self { detail: 1.0, shadows: true, glow: 1.0, brightness: 1.0, contrast: 1.0, saturation: 1.0 }
     }
 }
 
 impl Quality {
-    /// Une image plus lumineuse rend les variations plus fortes : on les réduit d'autant.
+    /// Une image plus lumineuse ou contrastée rend les variations plus fortes : on les réduit d'autant.
     fn calm(&self) -> f32 {
-        1.0 / (self.brightness.max(1.0).powi(2) * (1.0 + 0.3 * (self.glow - 1.0).max(0.0)))
+        1.0 / (self.contrast.max(1.0)
+            * self.brightness.max(1.0).powi(2)
+            * (1.0 + 0.3 * (self.glow - 1.0).max(0.0)))
     }
 }
 
@@ -209,14 +245,21 @@ impl Renderer {
                 entries,
             })
         };
-        let storage = wgpu::BindGroupLayoutEntry {
-            ty: wgpu::BindingType::Buffer {
+        let buffers = has_buffers(&device);
+        let trajectory = if buffers {
+            wgpu::BindingType::Buffer {
                 ty: wgpu::BufferBindingType::Storage { read_only: true },
                 has_dynamic_offset: false,
                 min_binding_size: None,
-            },
-            ..uniform(1)
+            }
+        } else {
+            wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: false,
+            }
         };
+        let storage = wgpu::BindGroupLayoutEntry { ty: trajectory, ..uniform(1) };
         let scene_layout = layout("scene", &[uniform(0), storage]);
         let resolve_layout = layout("lissage", &[uniform(0), tex(1), tex(2), samp(3)]);
         let post_layout = layout("finition", &[uniform(0), tex(1), tex(2), tex(3), samp(4)]);
@@ -316,7 +359,7 @@ impl Renderer {
         Self {
             // Même ordre que `program`.
             scenes: [
-                scene("formules", include_str!("flight.wgsl")),
+                scene("formules", &format!("{}{}", if buffers { ORBIT_BUFFER } else { ORBIT_TEXTURE }, include_str!("flight.wgsl"))),
                 solid("bulbe", include_str!("bulb.wgsl")),
                 solid("boîte", include_str!("box.wgsl")),
                 solid("julia", include_str!("julia.wgsl")),
@@ -364,6 +407,10 @@ impl Renderer {
             self.meter_valid = false;
         }
     }
+    /// Le temps de calcul de la carte est-il mesurable ici ?
+    pub fn timed(&self) -> bool {
+        !self.timers.is_empty()
+    }
     pub fn size(&self) -> [u32; 2] {
         self.targets.size
     }
@@ -408,6 +455,7 @@ impl Renderer {
                     view.time,
                 ],
                 misc: [dt, !self.meter_valid as u8 as f32, self.quality.glow, self.quality.brightness],
+                look: [self.quality.contrast, self.quality.saturation, 0.0, 0.0],
             }),
         );
         self.meter_valid = true;
@@ -568,9 +616,28 @@ impl Slot {
             && self.plan != p.id
         {
             self.plan = p.id;
-            let o: Vec<[f32; 2]> =
+            let mut o: Vec<[f32; 2]> =
                 p.orbit.iter().take(ORBIT_MAX).map(|z| [z[0] as f32, z[1] as f32]).collect();
-            queue.write_buffer(&self.orbit, 0, bytemuck::cast_slice(&o));
+            match &self.orbit {
+                Orbit::Buffer(b) => queue.write_buffer(b, 0, bytemuck::cast_slice(&o)),
+                Orbit::Texture(t) => {
+                    o.resize(o.len().next_multiple_of(ORBIT_ROW), [0.0; 2]);
+                    queue.write_texture(
+                        t.as_image_copy(),
+                        bytemuck::cast_slice(&o),
+                        wgpu::TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(ORBIT_ROW as u32 * 8),
+                            rows_per_image: None,
+                        },
+                        wgpu::Extent3d {
+                            width: ORBIT_ROW as u32,
+                            height: (o.len() / ORBIT_ROW) as u32,
+                            depth_or_array_layers: 1,
+                        },
+                    );
+                }
+            }
         }
         let full = |s: [f32; 2]| [s[0], s[1], 1.0 / s[0], 1.0 / s[1]];
         let rgb = |c: [f32; 3]| [c[0], c[1], c[2], 0.0];
@@ -640,11 +707,37 @@ impl Targets {
                 })
             };
             let uniform = buffer("couche", size_of::<LayerUniform>(), wgpu::BufferUsages::UNIFORM);
-            let orbit = buffer("trajectoire", ORBIT_MAX * 8, wgpu::BufferUsages::STORAGE);
+            let orbit = if has_buffers(device) {
+                Orbit::Buffer(buffer("trajectoire", ORBIT_MAX * 8, wgpu::BufferUsages::STORAGE))
+            } else {
+                Orbit::Texture(device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("trajectoire"),
+                    size: wgpu::Extent3d {
+                        width: ORBIT_ROW as u32,
+                        height: ORBIT_MAX.div_ceil(ORBIT_ROW) as u32,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rg32Float,
+                    usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                    view_formats: &[],
+                }))
+            };
+            let orbit_view = match &orbit {
+                Orbit::Texture(t) => Some(t.create_view(&Default::default())),
+                Orbit::Buffer(_) => None,
+            };
             let raw = texture("scene", size);
             let hist = [texture("historique", size), texture("historique", size)];
             let u = || uniform.as_entire_binding();
-            let bg = || group(scene, &[u(), orbit.as_entire_binding()]);
+            let path = || match (&orbit, &orbit_view) {
+                (_, Some(v)) => Tex(v),
+                (Orbit::Buffer(b), _) => b.as_entire_binding(),
+                _ => unreachable!(),
+            };
+            let bg = || group(scene, &[u(), path()]);
             // L'image n écrit dans hist[n%2] et relit l'autre.
             let r = |old: usize| group(resolve, &[u(), Tex(&raw), Tex(&hist[old]), Sampler(sampler)]);
             Slot {

@@ -1,6 +1,7 @@
 //! Sources audio. Toutes livrent la même chose : des blocs mono 48 kHz.
 //! L'analyse ne sait pas d'où vient le son.
 /// Son du PC en direct, propre à chaque système.
+#[cfg(not(target_arch = "wasm32"))]
 #[cfg_attr(target_os = "linux", path = "linux.rs")]
 #[cfg_attr(windows, path = "windows.rs")]
 pub mod system;
@@ -18,6 +19,7 @@ impl Input {
     pub fn is_mic(&self) -> bool {
         matches!(self, Input::Mic(_))
     }
+    #[cfg(not(target_arch = "wasm32"))]
     fn device(&self) -> Option<&str> {
         let (Input::Output(d) | Input::Mic(d)) = self;
         d.as_deref()

@@ -225,6 +225,10 @@ pub struct Director {
     transition: Option<f32>,
     /// Fractale demandée et délai restant pour attendre un kick.
     pending: Option<(Kind, f32)>,
+    /// La demande vise la même fractale : on attend sa destination, sans se rabattre sur une autre.
+    again: bool,
+    /// Dernier trajet montré, pour ne pas le rejouer aussitôt.
+    last_trip: Option<(Kind, usize)>,
     solid: bool,
     recent: Vec<Kind>,
     plans: Vec<Receiver<Plan>>,
@@ -288,11 +292,20 @@ impl Director {
                 }
             })
             .expect("fil de calcul");
-        let mut d = Self {
+        let mut d = Self::with_plans(seed, first, plans);
+        d.layers[0] = d.make(first, true);
+        d
+    }
+
+    /// Les destinations 2D arrivent de l'extérieur. L'image reste noire jusqu'à la première.
+    pub fn with_plans(seed: u64, first: Kind, plans: Vec<Receiver<Plan>>) -> Self {
+        Self {
             layers: [None, None],
             current: 0,
             transition: None,
             pending: None,
+            again: false,
+            last_trip: None,
             solid: first.solid(),
             recent: vec![first],
             plans,
@@ -313,9 +326,7 @@ impl Director {
             palette_secs: 30.0,
             intensity: 1.0,
             soft: false,
-        };
-        d.layers[0] = d.make(first, true);
-        d
+        }
     }
 
     fn make(&mut self, kind: Kind, wait: bool) -> Option<Layer> {
@@ -345,7 +356,15 @@ impl Director {
                 let fold = kind.fold()?;
                 let trips: Vec<_> = TRIPS.iter().filter(|t| t.fold == fold).collect();
                 let pick = std::env::var("PSYWAVE_TRIP").ok().and_then(|v| v.parse().ok());
-                let trip = **trips.get(pick.unwrap_or_else(|| self.rng.below(trips.len())))?;
+                let pick = pick.unwrap_or_else(|| match self.last_trip {
+                    // Tirage parmi les autres trajets.
+                    Some((k, old)) if k == kind && trips.len() > 1 => {
+                        (old + 1 + self.rng.below(trips.len() - 1)) % trips.len()
+                    }
+                    _ => self.rng.below(trips.len()),
+                });
+                let trip = **trips.get(pick)?;
+                self.last_trip = Some((kind, pick));
                 Scene::Dive(Box::new(Dive::new(trip, &mut self.rng)?))
             }
         };
@@ -411,7 +430,14 @@ impl Director {
     /// Montre cette fractale dès que possible ; le mode suit.
     pub fn show(&mut self, k: Kind) {
         self.solid = k.solid();
+        self.again = false;
         self.pending = Some((k, 0.0));
+    }
+    /// Nouvelle plongée dans la même fractale. Le temps avant le prochain changement repart.
+    pub fn dive_again(&mut self) {
+        let k = self.kind();
+        self.show(k);
+        self.again = true;
     }
     /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
     pub fn set_mode(&mut self, solid: bool) {
@@ -497,10 +523,11 @@ impl Director {
                     self.transition = Some(0.0);
                     self.pending = None;
                     self.recent.push(kind);
-                    if kind != self.kind() {
+                    if kind != self.kind() || self.again {
                         self.stay = 0.0;
                     }
-                } else if wait < -6.0 {
+                    self.again = false;
+                } else if wait < -6.0 && !self.again {
                     self.recent.push(kind);
                     self.pending = Some((self.another(), 0.0));
                 }

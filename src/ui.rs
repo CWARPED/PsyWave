@@ -38,6 +38,8 @@ pub struct Now {
 #[derive(Default)]
 pub struct Asked {
     pub show: Option<Kind>,
+    /// Nouvelle plongée dans la même fractale.
+    pub again: bool,
     pub close: bool,
     pub update: Option<Step>,
 }
@@ -228,6 +230,9 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
             });
         }
     });
+    if ui.button("Plongée suivante  (N)").on_hover_text("Même fractale, autre trajet").clicked() {
+        asked.again = true;
+    }
     ui.separator();
     ui.checkbox(&mut s.cycle.auto, "Changer automatiquement");
     ui.add_enabled_ui(s.cycle.auto, |ui| {
@@ -303,6 +308,8 @@ fn image(ui: &mut Ui, s: &mut Settings, now: &Now) {
     ui.checkbox(&mut s.shadows, "Ombres 3D");
     slide(ui, "Halo", &mut s.glow, 0.0..=2.0, 0.1, percent);
     slide(ui, "Luminosité", &mut s.brightness, 0.6..=1.4, 0.05, percent);
+    slide(ui, "Contraste", &mut s.contrast, 0.7..=1.5, 0.05, percent);
+    slide(ui, "Saturation", &mut s.saturation, 0.0..=1.6, 0.05, percent);
     ui.separator();
     ui.checkbox(&mut s.fullscreen, "Plein écran");
     ui.checkbox(&mut s.stats, "Afficher les mesures");
@@ -311,6 +318,7 @@ fn image(ui: &mut Ui, s: &mut Settings, now: &Now) {
         let d = Settings::default();
         (s.auto_scale, s.scale, s.fps_limit) = (d.auto_scale, d.scale, d.fps_limit);
         (s.detail, s.shadows, s.glow, s.brightness) = (d.detail, d.shadows, d.glow, d.brightness);
+        (s.contrast, s.saturation) = (d.contrast, d.saturation);
     }
 }
 

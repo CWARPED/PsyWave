@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "web"]
+default-members = ["."]
+
 [package]
 name = "psywave"
 version = "0.3.0"
@@ -9,22 +13,29 @@ publish = false
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
+log = "0.4"
+realfft = "3.5"
+wgpu = { version = "30", default-features = false, features = ["std", "wgsl"] }
+
+# Appli PC seulement ; la version navigateur est dans web/.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 egui = { version = "0.38", default-features = false, features = ["default_fonts"] }
 egui-wgpu = { version = "0.38", default-features = false }
 egui-winit = { version = "0.38", default-features = false, features = ["wayland", "x11"] }
-log = "0.4"
 env_logger = { version = "0.11", default-features = false }
 pollster = "0.4"
 png = "0.18"
-realfft = "3.5"
 # Mise à jour intégrée : téléchargement chiffré, empreinte, ouverture des paquets.
 flate2 = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
-wgpu = { version = "30", default-features = false, features = ["std", "vulkan", "wgsl", "parking_lot"] }
+wgpu = { version = "30", default-features = false, features = ["vulkan", "parking_lot"] }
 winit = { version = "0.30", default-features = false, features = ["rwh_06", "wayland", "wayland-dlopen", "x11"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wgpu = { version = "30", default-features = false, features = ["webgpu", "webgl"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -47,6 +58,14 @@ debug = false
 strip = true
 lto = "thin"
 codegen-units = 4
+
+# Navigateur : pas de symboles, le fichier est téléchargé à chaque visite.
+[profile.web]
+inherits = "release"
+debug = false
+lto = true
+codegen-units = 1
+panic = "abort"
 
 [profile.dev]
 opt-level = 1

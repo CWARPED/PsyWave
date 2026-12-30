@@ -6,4 +6,5 @@ pub mod audio;
 pub mod render;
 pub mod scene;
 pub mod settings;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod update;

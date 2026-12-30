@@ -1,0 +1,20 @@
+[package]
+name = "psywave-web"
+version = "0.1.0"
+edition = "2024"
+description = "PsyWave dans le navigateur"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+psywave = { path = ".." }
+console_error_panic_hook = "0.1"
+console_log = "1"
+log = "0.4"
+wasm-bindgen = "0.2"
+wasm-bindgen-futures = "0.4"
+web-sys = { version = "0.3", features = ["HtmlCanvasElement"] }
+wgpu = { version = "30", default-features = false, features = ["webgpu", "webgl"] }

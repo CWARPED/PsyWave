@@ -22,6 +22,8 @@ pub struct Settings {
     pub shadows: bool,
     pub glow: f32,
     pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
     pub fullscreen: bool,
     pub stats: bool,
     /// Écouter un micro plutôt que le son du PC.
@@ -49,6 +51,8 @@ impl Default for Settings {
             shadows: true,
             glow: 1.0,
             brightness: 1.0,
+            contrast: 1.0,
+            saturation: 1.0,
             fullscreen: true,
             stats: false,
             mic: false,
@@ -74,6 +78,17 @@ fn path() -> Option<PathBuf> {
 impl Settings {
     pub fn load() -> Self {
         path().and_then(|p| std::fs::read_to_string(p).ok()).map_or_else(Self::default, |t| Self::parse(&t))
+    }
+
+    pub fn quality(&self) -> crate::render::Quality {
+        crate::render::Quality {
+            detail: self.detail,
+            shadows: self.shadows,
+            glow: self.glow,
+            brightness: self.brightness,
+            contrast: self.contrast,
+            saturation: self.saturation,
+        }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -114,6 +129,8 @@ impl Settings {
         put("ombres", self.shadows.to_string());
         put("halo", self.glow.to_string());
         put("luminosite", self.brightness.to_string());
+        put("contraste", self.contrast.to_string());
+        put("saturation", self.saturation.to_string());
         put("plein_ecran", self.fullscreen.to_string());
         put("mesures", self.stats.to_string());
         put("micro", self.mic.to_string());
@@ -165,6 +182,8 @@ impl Settings {
                 "ombres" => flag(v, &mut s.shadows),
                 "halo" => num(v, &mut s.glow, 0.0, 2.0),
                 "luminosite" => num(v, &mut s.brightness, 0.6, 1.4),
+                "contraste" => num(v, &mut s.contrast, 0.7, 1.5),
+                "saturation" => num(v, &mut s.saturation, 0.0, 1.6),
                 "plein_ecran" => flag(v, &mut s.fullscreen),
                 "mesures" => flag(v, &mut s.stats),
                 "micro" => flag(v, &mut s.mic),
@@ -191,6 +210,7 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.cycle.period = 42.0;
     s.cycle.auto = false;
     s.brightness = 1.15;
+    (s.contrast, s.saturation) = (1.2, 0.35);
     s.mic = true;
     s.check_updates = false;
     s.mic_id = "{0.0.1.00000000}.{a=b}".into();

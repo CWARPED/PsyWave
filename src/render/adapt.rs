@@ -64,6 +64,25 @@ impl Adapt {
             }
         }
     }
+    /// Une fois par seconde, quand le temps de calcul n'est pas mesurable (WebGL) : on ne
+    /// voit que les retards. Une remontée qui échoue fait attendre plus longtemps la suivante.
+    pub fn blind(&mut self, late: f32) {
+        if !self.enabled {
+            return;
+        }
+        if late > 0.06 {
+            self.scale *= if late > 0.4 { 0.75 } else { 0.9 };
+            self.tries = if self.calm < 4 { (self.tries + 1).min(5) } else { self.tries };
+            self.calm = 0;
+        } else {
+            self.calm += 1;
+            if self.calm >= 4 << self.tries {
+                self.scale *= 1.06;
+                self.calm = 0;
+            }
+        }
+        self.scale = self.scale.clamp(self.min, self.max);
+    }
     pub fn sample(&mut self, ms: f32) {
         self.sum += ms;
         self.count += 1;

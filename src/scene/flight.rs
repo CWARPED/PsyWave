@@ -355,6 +355,53 @@ pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
     })
 }
 
+/// Une destination en une suite de nombres, pour voyager entre deux fils du navigateur.
+impl Plan {
+    pub fn pack(&self) -> Vec<f64> {
+        let (kind, c) = match self.formula {
+            Formula::Mandelbrot => (0.0, [0.0; 2]),
+            Formula::Julia(c) => (1.0, c),
+            Formula::Ship => (2.0, [0.0; 2]),
+            Formula::Tricorn => (3.0, [0.0; 2]),
+        };
+        let mut v = vec![
+            self.id as f64, kind, c[0], c[1], self.start_radius, self.rebase as f64,
+            self.center[0], self.center[1], self.levels.len() as f64,
+        ];
+        for l in &self.levels {
+            v.extend([l.lo, l.hi, l.max_iter, l.inside, l.busy, l.flat, l.mean].map(f64::from));
+        }
+        v.extend(self.orbit.iter().flatten());
+        v
+    }
+    pub fn unpack(v: &[f64]) -> Option<Plan> {
+        let (head, rest) = v.split_at_checked(9)?;
+        let (levels, orbit) = rest.split_at_checked(head[8] as usize * 7)?;
+        Some(Plan {
+            id: head[0] as u64,
+            formula: match head[1] as u32 {
+                0 => Formula::Mandelbrot,
+                1 => Formula::Julia([head[2], head[3]]),
+                2 => Formula::Ship,
+                _ => Formula::Tricorn,
+            },
+            start_radius: head[4],
+            rebase: head[5] as usize,
+            center: [head[6], head[7]],
+            levels: levels
+                .chunks_exact(7)
+                .map(|l| {
+                    let l: [f32; 7] = std::array::from_fn(|i| l[i] as f32);
+                    let [lo, hi, max_iter, inside, busy, flat, mean] = l;
+                    Level { lo, hi, max_iter, inside, busy, flat, mean }
+                })
+                .collect(),
+            orbit: orbit.chunks_exact(2).map(|z| [z[0], z[1]]).collect(),
+        })
+    }
+}
+
+
 /// Début du calcul fait une fois pour toute l'image : écart ≈ a·d + b·d² + c·d³,
 /// où d est la position dans la vue (1 = rayon). Évite des centaines d'itérations par pixel.
 #[derive(Clone, Copy, Debug, Default)]

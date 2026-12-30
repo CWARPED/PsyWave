@@ -1,6 +1,6 @@
 // Fractales à formule, par perturbation : chaque pixel ne calcule que son écart à une
 // trajectoire de référence, ce que le 32 bits sait faire même à un zoom de 10^13.
-@group(0) @binding(1) var<storage, read> orbit: array<vec2f>;
+// `orbit_at` : tampon sur PC, texture en WebGL (voir `ORBIT_BUFFER`, `ORBIT_TEXTURE`).
 
 fn cmul(a: vec2f, b: vec2f) -> vec2f {
     return vec2f(a.x * b.x - a.y * b.y, a.x * b.y + a.y * b.x);
@@ -32,7 +32,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
     var n = skip;
     var last = select(total, rebase, kind == 1u) - 1u;
     var dz = cmul(a, d) + cmul(b, d2) + cmul(c, cmul(d2, d));
-    var z = orbit[m] + dz;
+    var z = orbit_at(m) + dz;
     var r2 = dot(z, z);
     var trap = 1e9;
     var grad: vec2f; // sens de fuite le plus rapide, par pixel
@@ -46,10 +46,10 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
             if (n >= max_iter || r2 > 65536.0) { break; }
             if (r2 < dot(dz, dz) || m >= last) { dz = z; m = rebase; last = total - 1u; }
             der = 2.0 * cmul(z, der) + vec2f(grow, 0.0);
-            dz = cmul(2.0 * orbit[m] + dz, dz) + shift;
+            dz = cmul(2.0 * orbit_at(m) + dz, dz) + shift;
             m += 1u;
             n += 1u;
-            z = orbit[m] + dz;
+            z = orbit_at(m) + dz;
             r2 = dot(z, z);
             if (n > 1u) { trap = min(trap, r2); }
         }
@@ -61,7 +61,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
         loop {
             if (n >= max_iter || r2 > 65536.0) { break; }
             if (r2 < dot(dz, dz) || m >= last) { dz = z; m = 0u; }
-            let o = orbit[m];
+            let o = orbit_at(m);
             let s = select(-1.0, select(-1.0, 1.0, z.x * z.y >= 0.0), kind == 2u);
             let nx = 2.0 * (z.x * jx - z.y * jy) + vec2f(px, 0.0);
             jy = 2.0 * s * (z.y * jx + z.x * jy) + vec2f(0.0, px);
@@ -77,7 +77,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
             dz = vec2f((2.0 * o.x + dz.x) * dz.x - (2.0 * o.y + dz.y) * dz.y, 2.0 * w) + dc;
             m += 1u;
             n += 1u;
-            z = orbit[m] + dz;
+            z = orbit_at(m) + dz;
             r2 = dot(z, z);
             if (n > 1u) { trap = min(trap, r2); }
         }

@@ -31,7 +31,7 @@ Il faut une carte graphique compatible Vulkan avec un pilote à jour. Sous Linux
 
 Lancez votre musique, puis PsyWave. Bougez la souris ou appuyez sur **M** pour les réglages : fractales du cycle, temps entre les changements, couleurs, qualité d'image, source du son (PC ou micro).
 
-Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
+Tab 2D/3D · Espace autre fractale · N plongée suivante dans la même fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
 
 Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%APPDATA%\PsyWave\reglages.txt` (Windows).
 
@@ -47,12 +47,20 @@ Cette recherche interroge seulement GitHub. Elle se désactive dans Réglages, o
     ./target/release/psywave --aide
     packaging/construire.sh             # paquets Linux et Windows, dans dist/
 
+## Dans le navigateur (essai)
+
+    web/construire.sh --servir          # puis http://localhost:8080
+
+Mêmes fractales, avec WebGPU ou WebGL2. Le son vient d'un onglet (Chrome ou Edge), d'un micro ou d'un fichier : une page web ne peut pas écouter directement tout le son du PC.
+Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindgen-cli --version 0.2.131`.
+
 ## Organisation
 
 - `src/audio` : le son du PC ou un micro, via PipeWire (Linux) ou WASAPI (Windows).
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
 - `src/render` : carte graphique uniquement (WGSL).
+- `web` : version navigateur, qui réutilise l'analyse, les scènes et le rendu.
 - `src/update.rs` : mise à jour depuis les versions publiées sur GitHub.
 
 ## Essais

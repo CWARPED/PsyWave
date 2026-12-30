@@ -5,7 +5,7 @@ mod platform;
 mod ui;
 use psywave::analysis::{Analyzer, Features};
 use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
-use psywave::render::{Gpu, Quality, Renderer};
+use psywave::render::{Gpu, Renderer};
 use psywave::scene::{Director, Kind};
 use psywave::settings::Settings;
 use psywave::update::{self, Updater};
@@ -327,6 +327,10 @@ impl App {
             }
             Key::Character(c) => match c.to_lowercase().as_str() {
                 "m" => self.panel = !self.panel,
+                "n" => {
+                    self.director.dive_again();
+                    self.say("Plongée suivante");
+                }
                 "p" => {
                     self.director.next_palette();
                     let n = self.director.palette_name();
@@ -377,7 +381,7 @@ impl App {
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
         if let Some(screen) = &mut self.screen {
             let r = &mut screen.renderer;
-            r.quality = Quality { detail: s.detail, shadows: s.shadows, glow: s.glow, brightness: s.brightness };
+            r.quality = s.quality();
             r.adapt.enabled = s.auto_scale;
             if !s.auto_scale {
                 r.adapt.scale = s.scale;
@@ -505,6 +509,9 @@ impl App {
                     let asked = ui::panel(ui.ctx(), &mut self.settings, &mut self.tab, &state);
                     if let Some(k) = asked.show {
                         self.director.show(k);
+                    }
+                    if asked.again {
+                        self.director.dive_again();
                     }
                     // Un clic à côté du panneau le ferme aussi.
                     let ctx = ui.ctx();
@@ -643,7 +650,7 @@ impl App {
             let sound = format!("{name} : {state}");
             v.push((
                 egui::Align2::CENTER_BOTTOM,
-                format!("M  réglages     Espace  autre fractale     Tab  2D / 3D     Échap  quitter\n{sound}"),
+                format!("M  réglages     Espace  autre fractale     N  plongée suivante     Tab  2D / 3D     Échap  quitter\n{sound}"),
                 a,
             ));
         }

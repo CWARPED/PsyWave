@@ -36,10 +36,10 @@ Start your music, then PsyWave. Move the mouse and click **Réglages**, or press
 
 - **Fractales**: which fractals are in the cycle, and the time between changes
 - **Couleurs**: palettes, evolving colors, strength of the reaction to sound, soft mode
-- **Image**: resolution, 3D detail, glow, brightness, full screen
+- **Image**: resolution, 3D detail, glow, brightness, contrast, saturation, full screen
 - **Son**: PC audio (*Son du PC*) or microphone (*Micro*)
 
-Tab 2D/3D · Space next fractal · P palette · C evolving colors · D soft mode · F full screen · I stats · H help · Esc quit
+Tab 2D/3D · Space next fractal · N next dive in the same fractal · P palette · C evolving colors · D soft mode · F full screen · I stats · H help · Esc quit
 
 Settings are stored in `~/.config/psywave/reglages.txt` (Linux) or `%APPDATA%\PsyWave\reglages.txt` (Windows).
 
@@ -55,12 +55,20 @@ This check only contacts GitHub. You can turn it off in the settings, under the 
     ./target/release/psywave --aide     # command-line options
     packaging/construire.sh             # Linux and Windows packages, in dist/
 
+## In the browser (experimental)
+
+    web/construire.sh --servir          # then http://localhost:8080
+
+Same fractals, using WebGPU or WebGL2. Sound comes from a tab (Chrome or Edge), a microphone or a file: a web page cannot listen directly to all of the PC's audio.
+You need `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.131`.
+
 ## Code layout
 
 - `src/audio`: PC audio or a microphone, through PipeWire (Linux) or WASAPI (Windows).
 - `src/analysis`: bass, mids, treble, volume, onsets, tempo, loud passages.
 - `src/scene`: turns the music into motion; zoom paths and 3D camera.
 - `src/render`: graphics card only (WGSL).
+- `web`: browser version, reusing the analysis, scenes and rendering.
 - `src/update.rs`: updates from the versions published on GitHub.
 
 ## Tests

@@ -35,7 +35,7 @@ fn main() {
     // Pire cas pour les flashs : tous les curseurs au maximum.
     if std::env::var_os("MAXI").is_some() {
         d.intensity = 1.5;
-        (r.quality.glow, r.quality.brightness) = (2.0, 1.4);
+        (r.quality.glow, r.quality.brightness, r.quality.contrast) = (2.0, 1.4, 1.5);
     }
     let mut an = Analyzer::new();
     let mut pos = ((start - 15.0).max(0.0) * 48000.0) as usize;
