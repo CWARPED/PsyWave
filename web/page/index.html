@@ -10,21 +10,21 @@
   * { box-sizing: border-box; }
   body { margin: 0; height: 100vh; overflow: hidden; background: #000; color: #ebebeb; font: 16px system-ui, sans-serif; }
   body.calme { cursor: none; }
-  canvas { position: fixed; inset: 0; width: 100vw; height: 100vh; display: block; touch-action: none; }
+  canvas { position: fixed; inset: 0; width: 100vw; height: 100dvh; display: block; touch-action: none; }
   button, select { font: inherit; color: inherit; background: #2a2e38; border: 0; border-radius: 9px; padding: 9px 15px; cursor: pointer; }
   button:hover, select:hover { background: #3a404d; }
   button[aria-pressed=true] { background: var(--accent); }
   button:disabled { opacity: .5; cursor: default; }
   :focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
   .boite { background: rgb(14 16 22 / .88); border-radius: 14px; }
-  #accueil { position: fixed; inset: 0; margin: auto; width: min(430px, 92vw); height: fit-content; padding: 26px; }
+  #accueil { position: fixed; inset: 0; margin: auto; width: min(430px, 92vw); height: fit-content; max-height: 96dvh; overflow-y: auto; padding: 26px; }
   #accueil h1 { margin: 0 0 4px; font-size: 28px; }
   #accueil p { margin: 0 0 16px; color: #b9bec9; line-height: 1.4; }
   #accueil button { display: block; width: 100%; margin-bottom: 9px; padding: 12px 16px; text-align: left; }
   #accueil small { display: block; color: #a4aab6; font-size: 13px; margin-top: 2px; }
   #accueil a { color: #8cc8e6; }
   #accueil .note { margin: 8px 0 0; font-size: 13px; }
-  #barre { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 10px; max-width: 96vw; transition: opacity .4s; }
+  #barre { position: fixed; left: 0; right: 0; bottom: 22px; margin: auto; width: fit-content; display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 10px; max-width: 96vw; transition: opacity .4s; }
   .calme #barre { opacity: 0; pointer-events: none; }
   #lecteur { height: 40px; }
   #message, #mesures { position: fixed; top: 22px; padding: 10px 18px; background: rgb(0 0 0 / .6); border-radius: 10px; }
@@ -45,6 +45,23 @@
   #cycle { columns: 2; }
   #cycle label { min-height: 28px; break-inside: avoid; }
   .discret { color: #a4aab6; font-size: 13px; margin: 4px 0; }
+  /* Vol au doigt : manche à gauche, deux boutons à droite, rien d'autre. */
+  #manche, #vol { display: none; position: fixed; bottom: max(26px, env(safe-area-inset-bottom)); user-select: none; -webkit-user-select: none; }
+  #manche { left: 26px; width: 132px; height: 132px; border-radius: 50%; background: rgb(14 16 22 / .45); border: 2px solid rgb(255 255 255 / .35); touch-action: none; }
+  #manche i { position: absolute; left: 38px; top: 38px; width: 52px; height: 52px; border-radius: 50%; background: rgb(255 255 255 / .55); pointer-events: none; }
+  #vol { right: 20px; flex-direction: column; gap: 10px; }
+  #vol button { background: rgb(14 16 22 / .7); min-height: 46px; }
+  .tactile.manuel #vol { display: flex; }
+  .tactile.manuel.volume #manche { display: block; }
+  .tactile.manuel #barre { display: none; }
+  button { touch-action: manipulation; }
+  @media (max-width: 600px), (max-height: 500px) {
+    #barre { bottom: 10px; gap: 6px; padding: 8px; }
+    #barre button, #barre select { padding: 9px 11px; font-size: 15px; }
+    #barre select { max-width: 150px; }
+    body:has(#panneau:not([hidden])) #barre { display: none; }
+    #panneau { max-height: calc(100dvh - 40px); }
+  }
   [hidden] { display: none !important; }
 </style>
 <canvas id="image"></canvas>
@@ -57,7 +74,7 @@
   <button data-son="micro">Micro<small>La musique de la pièce</small></button>
   <button data-son="fichier">Fichier audio<small>Ou glissez-le sur la page</small></button>
   <button data-son="rien">Sans musique</button>
-  <p class="note">⚠ Épilepsie photosensible : images en mouvement et variations de lumière. Mode doux : touche D.</p>
+  <p class="note">⚠ Épilepsie photosensible : images en mouvement et variations de lumière. Mode doux dans les réglages.</p>
   <p class="note"><a href="https://github.com/CWARPED/PsyWave/releases/latest">Appli PC</a> · <a href="https://github.com/CWARPED/PsyWave">Code source (AGPL-3.0)</a> · <a href="licences.txt">Licences</a><br>Le son reste sur votre appareil.</p>
 </main>
 <nav id="barre" class="boite" hidden>
@@ -71,11 +88,13 @@
   <button id="b-plein">Plein écran</button>
   <audio id="lecteur" controls loop hidden></audio>
 </nav>
+<div id="manche" aria-label="Voler"><i></i></div>
+<div id="vol"><button id="b-face">Recentrer</button><button id="b-quitter">Quitter</button></div>
 <aside id="panneau" class="boite" aria-label="Réglages" hidden>
   <header><h2>Réglages</h2><button id="b-fermer" aria-label="Fermer">×</button></header>
   <h2>Plongée</h2>
   <label><span>Vitesse</span><input type="range" data-cle="vitesse" min="0" max="2.5" step="0.05"><output></output></label>
-  <p class="discret">Orienter : flèches, ou glisser sur l'image. Vitesse : molette.</p>
+  <p class="discret">Orienter : glisser sur l'image, ou flèches.</p>
   <h2>Image</h2>
   <label><input type="checkbox" data-cle="resolution_auto">Résolution automatique <output id="echelle"></output></label>
   <label><span>Résolution</span><input type="range" data-cle="resolution" min="0.3" max="1" step="0.05"><output></output></label>

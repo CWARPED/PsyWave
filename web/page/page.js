@@ -98,6 +98,7 @@ async function choisir(type, fichier) {
     else await ecouter(type, fichier);
     $('accueil').hidden = true;
     $('barre').hidden = false;
+    veille();
     reveil();
   } catch (e) {
     const refus = e?.name === 'NotAllowedError';
@@ -106,6 +107,11 @@ async function choisir(type, fichier) {
   }
 }
 for (const b of document.querySelectorAll('[data-son]')) b.onclick = () => choisir(b.dataset.son);
+// Téléphones et tablettes : pas de partage d'onglet du tout.
+if (!navigator.mediaDevices?.getDisplayMedia) document.querySelector('[data-son=onglet]').hidden = true;
+// L'écran ne s'éteint pas pendant l'écoute.
+const veille = () => document.visibilityState === 'visible' && $('accueil').hidden && navigator.wakeLock?.request('screen').catch(() => {});
+document.addEventListener('visibilitychange', veille);
 // Firefox et Safari partagent l'image d'un onglet, jamais son son.
 if (!navigator.mediaDevices?.getSupportedConstraints?.().suppressLocalAudioPlayback) {
   const b = document.querySelector('[data-son=onglet]');
@@ -203,6 +209,9 @@ function manuel() {
   $('b-manuel').setAttribute('aria-pressed', app.manual());
   if (!app.manual()) return dire('Plongée automatique');
   $('panneau').hidden = true;
+  if (document.body.classList.contains('tactile')) {
+    return dire(app.solid() ? 'Manche : voler · glisser : regarder' : 'Glisser : se déplacer · pincer : zoomer', 5);
+  }
   dire(app.solid()
     ? 'Z S Q D voler · souris glissée ou flèches regarder · A E pencher · molette vitesse · R face à la fractale · V quitter'
     : 'Souris glissée ou flèches se déplacer · molette ou Z S zoomer · A E tourner · R retrouver du détail · N nouveau départ · V quitter', 8);
@@ -225,7 +234,7 @@ function orienter(e) {
     }
     const t = (k) => +tenues.has(k);
     const [z, s, q, d, a, r] = VOL.map(t);
-    return app.fly(d - q, z - s, t('ArrowRight') - t('ArrowLeft'), t('ArrowUp') - t('ArrowDown'), r - a);
+    return app.fly(borne(d - q + manche[0]), borne(z - s + manche[1]), t('ArrowRight') - t('ArrowLeft'), t('ArrowUp') - t('ArrowDown'), r - a);
   }
   if (saisie && e?.clientX !== undefined) {
     const k = 4 / innerHeight;
@@ -234,7 +243,44 @@ function orienter(e) {
   const d = [...tenues].map((f) => FLECHES[f] ?? [0, 0]);
   app.steer(borne(d.reduce((s, v) => s + v[0], 0)), borne(d.reduce((s, v) => s + v[1], 0)));
 }
-const lacher = () => { saisie = null; tenues.clear(); orienter(); };
+// Doigts posés sur l'image, et position du manche tactile (droite, avant).
+const doigts = new Map();
+let manche = [0, 0];
+const lacher = () => { saisie = null; doigts.clear(); tenues.clear(); pousser(0, 0); };
+function pousser(x, y) {
+  manche = [x, y];
+  $('manche').firstElementChild.style.transform = `translate(${x * 40}px, ${-y * 40}px)`;
+  orienter();
+}
+{
+  const m = $('manche');
+  const suivre = (e) => {
+    if (!m.hasPointerCapture(e.pointerId)) return;
+    const r = m.getBoundingClientRect();
+    const [x, y] = [(e.clientX - r.left - r.width / 2) / 50, (r.top + r.height / 2 - e.clientY) / 50];
+    const l = Math.max(1, Math.hypot(x, y));
+    pousser(x / l, y / l);
+  };
+  m.addEventListener('pointerdown', (e) => { m.setPointerCapture(e.pointerId); suivre(e); });
+  m.addEventListener('pointermove', suivre);
+  for (const fin of ['pointerup', 'pointercancel']) m.addEventListener(fin, () => pousser(0, 0));
+}
+const tactile = (e) => document.body.classList.toggle('tactile', e.pointerType === 'touch');
+addEventListener('pointerdown', tactile, true);
+document.body.classList.toggle('tactile', matchMedia('(pointer: coarse)').matches);
+/** Deux doigts sur une carte 2D : elle suit leur milieu et leur écart. */
+function pincer(e) {
+  const avant = [...doigts.values()];
+  doigts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (!app.manual() || app.solid()) return;
+  const milieu = ([a, b]) => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+  const ecart = ([a, b]) => Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1]));
+  const apres = [...doigts.values()];
+  const [m, n, h] = [milieu(avant), milieu(apres), innerHeight / 2];
+  app.drag((n[0] - m[0]) / h, (m[1] - n[1]) / h);
+  // Un cran de zoom vaut 0,22 en logarithme.
+  app.zoom(Math.log(ecart(apres) / ecart(avant)) / 0.22, (n[0] - innerWidth / 2) / h, (h - n[1]) / h);
+}
 addEventListener('keydown', (e) => {
   // Dans un curseur ou une liste, les flèches règlent la valeur.
   if (!FLECHES[e.key] || e.ctrlKey || e.altKey || e.metaKey || e.target.matches?.('input, select, audio')) return;
@@ -246,12 +292,25 @@ addEventListener('keyup', (e) => { if (tenues.delete(e.key) | tenues.delete(e.co
 addEventListener('blur', lacher);
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
+  if (doigts.size > 1) return;
   canvas.setPointerCapture(e.pointerId);
+  doigts.set(e.pointerId, [e.clientX, e.clientY]);
   saisie = [e.clientX, e.clientY];
 });
-canvas.addEventListener('pointermove', (e) => saisie && orienter(e));
-canvas.addEventListener('pointerup', lacher);
-canvas.addEventListener('pointercancel', lacher);
+canvas.addEventListener('pointermove', (e) => {
+  if (!app || !doigts.has(e.pointerId)) return;
+  if (doigts.size > 1) return pincer(e);
+  doigts.set(e.pointerId, [e.clientX, e.clientY]);
+  if (saisie) orienter(e);
+});
+for (const fin of ['pointerup', 'pointercancel']) {
+  canvas.addEventListener(fin, (e) => {
+    if (!doigts.delete(e.pointerId)) return;
+    // Le doigt restant reprend la main, sans saut.
+    saisie = [...doigts.values()][0] ?? null;
+    orienter();
+  });
+}
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
   if (app) molette(-Math.sign(e.deltaY) * Math.min(1, Math.abs(e.deltaY) / 60), e);
@@ -291,7 +350,7 @@ addEventListener('keydown', (e) => {
   const a = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (a) { e.preventDefault(); a(); }
 });
-const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-avant': 'b', 'b-manuel': 'v', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
+const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-avant': 'b', 'b-manuel': 'v', 'b-quitter': 'v', 'b-face': 'r', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
 for (const [id, touche] of Object.entries(boutons)) $(id).onclick = (e) => { actions[touche](); e.currentTarget.blur(); };
 canvas.addEventListener('pointerdown', () => ($('panneau').hidden = true));
 
@@ -363,11 +422,13 @@ async function demarrer() {
       const formule = app.wants();
       if (formule >= 0) { libre = false; chercheur.postMessage({ formule }); }
     }
+    document.body.classList.toggle('manuel', app.manual());
+    document.body.classList.toggle('volume', app.solid());
     if (app.kind() !== affiche) $('fractale').value = affiche = app.kind();
     if (now - derniere > 500) {
       derniere = now;
       $('echelle').textContent = reglages.resolution_auto === 'true' ? `${Math.round(app.scale() * 100)} %` : '';
-      if (app.lost() && $('message').hidden) dire('R  retrouver la fractale');
+      if (app.lost() && $('message').hidden) dire(document.body.classList.contains('tactile') ? 'Recentrer : retrouver la fractale' : 'R  retrouver la fractale');
       if (!$('mesures').hidden) $('mesures').textContent = app.stats();
     }
   };

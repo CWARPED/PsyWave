@@ -60,6 +60,7 @@ Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindge
 
 - `src/audio` : le son du PC ou un micro, via PipeWire (Linux) ou WASAPI (Windows).
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
+- `web/telephone.sh` : ouvre la version navigateur aux appareils du même réseau.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
 - `src/render` : carte graphique uniquement (WGSL).
 - `web` : version navigateur, qui réutilise l'analyse, les scènes et le rendu.
