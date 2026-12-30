@@ -2,6 +2,7 @@ PsyWave - fractales 2D et 3D pilotées par la musique
 
 1. Lancez votre musique (Spotify, YouTube, un fichier...).
 2. Ouvrez PsyWave : il écoute le son du PC, sans réglage.
+   Pour un micro : touche M, onglet Son.
 
 M ou un mouvement de souris : réglages
 Espace : autre fractale        Tab : 2D / 3D
