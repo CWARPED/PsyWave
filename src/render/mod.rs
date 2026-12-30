@@ -3,14 +3,14 @@
 //! scène (résolution variable) -> lissage dans le temps (pleine résolution)
 //! -> fondu entre scènes -> halo -> limiteur de flashs -> image finale.
 pub mod adapt;
-use crate::scene::{Kind, LayerView, View};
+use crate::scene::{Kind, LayerView, PARAMS, View};
 use adapt::Adapt;
 use bytemuck::{Pod, Zeroable};
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, mpsc};
 
 const HDR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
-const ORBIT_MAX: usize = 5002;
+const ORBIT_MAX: usize = 10_004;
 const MIPS: usize = 6;
 const TIMERS: usize = 5;
 
@@ -24,7 +24,7 @@ struct LayerUniform {
     out_res: [f32; 4],
     pal: [[f32; 4]; 6],
     glow: [f32; 4],
-    p: [[f32; 4]; 10],
+    p: [[f32; 4]; PARAMS],
 }
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -104,7 +104,7 @@ pub struct Renderer {
     scene_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     post_layout: wgpu::BindGroupLayout,
-    scenes: [wgpu::RenderPipeline; 2],
+    scenes: [wgpu::RenderPipeline; 4],
     resolve: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
@@ -121,6 +121,15 @@ pub struct Renderer {
     pub adapt: Adapt,
     /// Temps de calcul de la carte graphique pour la dernière image mesurée.
     pub gpu_ms: f32,
+}
+
+fn program(k: Kind) -> usize {
+    match k {
+        Kind::Mandelbrot | Kind::Julia | Kind::Ship | Kind::Tricorn => 0,
+        Kind::Bulb => 1,
+        Kind::Box => 2,
+        Kind::Sponge | Kind::Crystal => 3,
+    }
 }
 
 fn halton(mut i: u64, b: u64) -> f32 {
@@ -215,8 +224,12 @@ impl Renderer {
                 cache: None,
             })
         };
-        let mandel = module("mandelbrot", format!("{common}{}", include_str!("mandelbrot.wgsl")));
-        let bulb = module("mandelbulb", format!("{common}{}", include_str!("bulb.wgsl")));
+        let scene = |label, src: &str| {
+            pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR)
+        };
+        let solid = |label, de: &str| {
+            scene(label, &format!("var<private> trap: vec4f;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
+        };
         let res = module("lissage", format!("{common}{}", include_str!("resolve.wgsl")));
         let post_m = module("finition", include_str!("post.wgsl").into());
 
@@ -262,9 +275,12 @@ impl Renderer {
             &device, size, &scene_layout, &resolve_layout, &post_layout, &post, &sampler,
         );
         Self {
+            // Même ordre que `program`.
             scenes: [
-                pipeline("mandelbrot", &scene_layout, &mandel, "fs", HDR),
-                pipeline("mandelbulb", &scene_layout, &bulb, "fs", HDR),
+                scene("formules", include_str!("flight.wgsl")),
+                solid("bulbe", include_str!("bulb.wgsl")),
+                solid("boîte", include_str!("box.wgsl")),
+                solid("repliée", include_str!("kifs.wgsl")),
             ],
             resolve: pipeline("lissage", &resolve_layout, &res, "fs", HDR),
             blend: pipeline("fondu", &post_layout, &post_m, "blend", HDR),
@@ -356,7 +372,7 @@ impl Renderer {
             {
                 let mut p = begin(&mut enc, &slot.raw, stamp);
                 p.set_viewport(0.0, 0.0, rw, rh, 0.0, 1.0);
-                p.set_pipeline(&self.scenes[l.kind as usize]);
+                p.set_pipeline(&self.scenes[program(l.kind)]);
                 p.set_bind_group(0, &slot.scene_bg[0], &[]);
                 p.draw(0..3, 0..1);
             }
@@ -510,7 +526,7 @@ impl Slot {
                 res: full(res),
                 jitter: [jitter[0], jitter[1], view.time, !self.fresh as u8 as f32],
                 music: view.music,
-                color: [l.color_offset, (l.kind == Kind::Mandelbulb) as u8 as f32, 0.0, 0.0],
+                color: [l.color_offset, l.kind.solid() as u8 as f32, 0.0, 0.0],
                 out_res: full(out),
                 pal: view.palette.stops.map(rgb),
                 glow: rgb(view.palette.glow),

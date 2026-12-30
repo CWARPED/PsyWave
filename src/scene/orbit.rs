@@ -1,5 +1,5 @@
-//! Mandelbulb : même calcul de distance que le GPU, pour que la caméra
-//! survole le relief sans jamais entrer dedans.
+//! Survol d'un volume (Mandelbulb, Mandelbox) : même calcul de distance que le GPU,
+//! pour que la caméra longe le relief sans jamais entrer dedans.
 use super::{Spring, smooth_to};
 use std::f32::consts::{PI, TAU};
 
@@ -18,6 +18,36 @@ pub fn norm(a: V3) -> V3 {
 }
 pub fn cross(a: V3, b: V3) -> V3 {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shape {
+    Bulb,
+    Box,
+}
+/// Taille ramenant la Mandelbox à celle du Mandelbulb.
+pub const BOX_SIZE: f32 = 2.6;
+
+impl Shape {
+    /// `a` : puissance du bulbe ou échelle de la boîte. `b` : torsion ou rayon de pliage.
+    pub fn distance(self, p: V3, a: f32, b: f32, iters: u32) -> f32 {
+        match self {
+            Shape::Bulb => distance(p, a, b, iters),
+            Shape::Box => box_distance(mul(p, BOX_SIZE), a, b, iters) / BOX_SIZE,
+        }
+    }
+}
+
+/// Distance estimée à la Mandelbox (identique à `box.wgsl`).
+fn box_distance(q: V3, scale: f32, inner: f32, iters: u32) -> f32 {
+    let (mut z, mut dr) = (q, 1.0f32);
+    for _ in 0..iters {
+        z = z.map(|v| v.clamp(-1.0, 1.0) * 2.0 - v);
+        let k = 1.0 / dot(z, z).clamp(inner, 1.0);
+        z = add(mul(z, k * scale), q);
+        dr = dr * k * scale.abs() + 1.0;
+    }
+    0.8 * (dot(z, z).sqrt() - (scale.abs() - 1.0)) / dr
 }
 
 /// Distance estimée au Mandelbulb (identique à `bulb.wgsl`).
@@ -52,7 +82,8 @@ pub struct Camera {
     pub fwd: V3,
 }
 
-pub struct Bulb {
+pub struct Orbiter {
+    pub shape: Shape,
     az: f32,
     path: f32,
     radius: Spring,
@@ -66,16 +97,17 @@ pub struct Bulb {
 
 pub const CLEARANCE: f32 = 0.035;
 
-impl Bulb {
-    pub fn new(seed: f32) -> Self {
+impl Orbiter {
+    pub fn new(shape: Shape, seed: f32) -> Self {
         let az = seed * TAU;
         let mut b = Self {
+            shape,
             az,
             path: seed * 100.0,
             radius: Spring::at(2.2),
             look: [Spring::at(0.0), Spring::at(0.0), Spring::at(0.0)],
-            power: 8.0,
-            twist: 0.0,
+            power: if shape == Shape::Bulb { 8.0 } else { -1.6 },
+            twist: if shape == Shape::Bulb { 0.0 } else { 0.25 },
             cam: Camera { pos: [2.2, 0.0, 0.0], right: [0.0; 3], up: [0.0; 3], fwd: [0.0; 3] },
             clearance: 1.0,
             hurry: 0.0,
@@ -90,9 +122,9 @@ impl Bulb {
 
     /// Rayon de la surface dans une direction (relief simplifié : vol plus doux).
     fn surface(&self, d: V3) -> f32 {
-        let mut r = 1.5;
+        let mut r = 1.8;
         for _ in 0..40 {
-            let e = distance(mul(d, r), self.power, self.twist, 5);
+            let e = self.shape.distance(mul(d, r), self.power, self.twist, 5);
             if e < 0.004 {
                 break;
             }
@@ -127,7 +159,7 @@ impl Bulb {
         let mut r = self.radius.x;
         // Garde-fou : quoi qu'il arrive, on reste hors de la matière.
         for _ in 0..24 {
-            self.clearance = distance(mul(d, r), self.power, self.twist, 9);
+            self.clearance = self.shape.distance(mul(d, r), self.power, self.twist, 9);
             if self.clearance >= CLEARANCE {
                 break;
             }
@@ -148,9 +180,13 @@ impl Bulb {
         let near = ((self.radius.x - 0.9) / 1.0).clamp(0.45, 1.3);
         self.az = (self.az + dt * speed * near) % (TAU * 100.0);
         self.path += dt * (0.6 + 0.9 * drive);
-        let want = 8.0 + 1.1 * (self.path * 0.045).sin() + 0.9 * deform;
+        let slow = (self.path * 0.045).sin();
+        let (want, twist) = match self.shape {
+            Shape::Bulb => (8.0 + 1.1 * slow + 0.9 * deform, 0.35 * (self.path * 0.03).sin() * PI / 2.0),
+            Shape::Box => (-1.62 - 0.14 * slow - 0.06 * deform, 0.25 + 0.06 * (self.path * 0.03).sin()),
+        };
         smooth_to(&mut self.power, want, dt, 0.9);
-        self.twist = 0.35 * (self.path * 0.03).sin() * PI / 2.0;
+        self.twist = twist;
         let (look, r) = self.target();
         // Répulsion progressive : on s'écarte bien avant le garde-fou de `place`.
         let push = (0.16 - self.clearance).max(0.0);

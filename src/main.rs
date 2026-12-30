@@ -14,6 +14,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 
 const HELP: &str = "PsyWave — prototype
   --fenetre          ouvre dans une fenêtre au lieu du plein écran
+  --3d               démarre en 3D
   --sortie NOM       écoute une sortie audio précise (voir : pactl list short sinks)
   --graine N         rejoue le même enchaînement
 Essais :
@@ -24,6 +25,7 @@ Essais :
 #[derive(Default)]
 struct Options {
     windowed: bool,
+    solid: bool,
     sink: Option<String>,
     seed: Option<u64>,
     secs: Option<f32>,
@@ -38,6 +40,7 @@ fn options() -> Result<Options, String> {
         let mut val = || args.next().ok_or(format!("valeur manquante après {a}"));
         match a.as_str() {
             "--fenetre" => o.windowed = true,
+            "--3d" => o.solid = true,
             "--sortie" => o.sink = Some(val()?),
             "--graine" => o.seed = Some(val()?.parse().map_err(|_| "graine invalide")?),
             "--duree" => o.secs = Some(val()?.parse().map_err(|_| "durée invalide")?),
@@ -139,7 +142,7 @@ impl App {
             f
         });
         Self {
-            director: Director::new(seed),
+            director: Director::starting(seed, if opt.solid { Kind::Crystal } else { Kind::Mandelbrot }),
             opt,
             heard,
             source,
@@ -223,14 +226,24 @@ impl App {
         match key.as_ref() {
             Key::Named(NamedKey::Escape) => el.exit(),
             Key::Named(NamedKey::Space) => {
-                self.director.switch();
-                self.say("Fractale suivante");
+                if let Some(k) = self.director.next() {
+                    self.say(k.name());
+                }
+            }
+            Key::Named(NamedKey::Tab) => {
+                let solid = self.director.toggle_mode();
+                self.say(if solid { "Mode 3D" } else { "Mode 2D" });
             }
             Key::Character(c) => match c.to_lowercase().as_str() {
                 "p" => {
                     self.director.next_palette();
                     let n = self.director.palette_name();
                     self.say(format!("Palette : {n}"));
+                }
+                "c" => {
+                    self.director.evolve = !self.director.evolve;
+                    let on = self.director.evolve;
+                    self.say(if on { "Couleurs évolutives" } else { "Couleurs fixes" });
                 }
                 "d" => {
                     self.director.soft = !self.director.soft;
@@ -366,10 +379,7 @@ impl App {
         if span >= 1.0 {
             let ips = st.frames as f32 / span;
             let lag = st.lags.iter().sum::<f32>() / st.lags.len().max(1) as f32;
-            let kind = match self.director.kind() {
-                Kind::Mandelbrot => "Mandelbrot",
-                Kind::Mandelbulb => "Mandelbulb",
-            };
+            let kind = self.director.kind().name();
             st.line = format!(
                 "{ips:.0} images/s · pire {:.0} ms · carte {:.1} ms · rendu {:.0} %\n{kind} · {} · {:.0} BPM",
                 st.worst, renderer.gpu_ms, renderer.adapt.scale * 100.0,
@@ -408,7 +418,7 @@ impl App {
             };
             v.push((
                 egui::Align2::CENTER_BOTTOM,
-                format!("Espace  fractale     P  palette     D  mode doux     F  plein écran     I  mesures     Échap  quitter\n{sound}"),
+                format!("Tab  2D / 3D     Espace  autre fractale     P  palette     C  couleurs évolutives\nD  mode doux     F  plein écran     I  mesures     Échap  quitter\n{sound}"),
                 a,
             ));
         }

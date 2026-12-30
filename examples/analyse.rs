@@ -40,6 +40,7 @@ fn main() {
             a.features().onsets as f32 / secs,
             100.0 * cpu / secs
         );
+        println!("  kicks {:.2}/s pour {:.2} battements/s", a.features().kicks as f32 / secs, med / 60.0);
         println!(
             "  moyenne G/M/A/vol/accent {:?} | % temps > 0.7 {:?}",
             sum.map(|v| (v / n as f32 * 100.0).round() / 100.0),

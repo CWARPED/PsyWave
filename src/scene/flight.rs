@@ -1,4 +1,4 @@
-//! Voyages dans Mandelbrot : choisir une destination qui reste belle de bout en bout.
+//! Voyages dans les fractales 2D à formule (Mandelbrot, Julia...) : choisir une destination qui reste belle de bout en bout.
 //!
 //! Une destination est cherchée en descendant de niveau en niveau vers les zones
 //! riches, puis tout le trajet est contrôlé : part de noir, contraste, et finesse
@@ -19,16 +19,33 @@ pub struct Level {
     pub max_iter: f32,
     pub inside: f32,
     pub busy: f32,
+    /// Part de l'image loin de tout détail (aplat).
+    pub flat: f32,
     pub mean: f32,
 }
 
 pub struct Plan {
     pub id: u64,
+    pub formula: Formula,
     pub start_radius: f64,
     pub levels: Vec<Level>,
     /// Trajectoire de référence du centre, en haute précision puis arrondie.
     pub orbit: Vec<[f64; 2]>,
+    /// Début, dans `orbit`, de la trajectoire de recalage.
+    pub rebase: usize,
     pub center: [f64; 2],
+}
+
+/// Formule répétée pour chaque point.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Formula {
+    Mandelbrot,
+    /// Même formule, mais constante fixe : c'est le point de départ qui varie.
+    Julia([f64; 2]),
+    /// Valeurs absolues à chaque tour.
+    Ship,
+    /// Symétrie miroir à chaque tour.
+    Tricorn,
 }
 
 struct Sample {
@@ -37,56 +54,84 @@ struct Sample {
     dist: f64,
 }
 
+/// Réel simple ou double précision, pour n'écrire la formule qu'une fois.
+trait Real: Copy + From<f64> + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> + std::ops::Mul<Output = Self> {
+    fn hi(self) -> f64;
+}
+impl Real for f64 {
+    fn hi(self) -> f64 {
+        self
+    }
+}
+impl Real for Dd {
+    fn hi(self) -> f64 {
+        self.0
+    }
+}
+
+/// Signe du terme croisé 2xy selon la formule.
+fn cross_sign(f: Formula, xy: f64) -> f64 {
+    match f {
+        Formula::Ship if xy < 0.0 => -1.0,
+        Formula::Tricorn => -1.0,
+        _ => 1.0,
+    }
+}
+
+fn step<T: Real>(f: Formula, z: [T; 2], c: [T; 2]) -> [T; 2] {
+    let xy = z[0] * z[1];
+    let k = T::from(2.0 * cross_sign(f, xy.hi()));
+    [z[0] * z[0] - z[1] * z[1] + c[0], k * xy + c[1]]
+}
+
 /// `None` : le point ne s'échappe pas (intérieur, en noir).
-fn escape(cx: Dd, cy: Dd, fine: bool) -> Option<Sample> {
-    let (mut dx, mut dy) = (0.0f64, 0.0f64);
-    let end = |n: u32, x: f64, y: f64, dx: f64, dy: f64| {
-        let r2 = x * x + y * y;
-        let r = r2.sqrt();
-        Some(Sample {
-            mu: n as f64 + 1.0 - (r.log2()).log2(),
-            dist: r * r.ln() / (dx * dx + dy * dy).sqrt().max(1e-300),
-        })
+fn escape<T: Real>(f: Formula, p: [T; 2]) -> Option<Sample> {
+    let (mut z, c, grow) = match f {
+        Formula::Julia(c) => (p, [c[0].into(), c[1].into()], 0.0),
+        _ => ([T::from(0.0); 2], p, 1.0),
     };
-    if fine {
-        let (mut x, mut y) = (Dd::default(), Dd::default());
-        for n in 0..CAP {
-            (dx, dy) = (2.0 * (x.0 * dx - y.0 * dy) + 1.0, 2.0 * (x.0 * dy + y.0 * dx));
-            let xy = x * y;
-            (x, y) = (x * x - y * y + cx, xy + xy + cy);
-            if x.0 * x.0 + y.0 * y.0 > BAILOUT2 {
-                return end(n, x.0, y.0, dx, dy);
-            }
-        }
-    } else {
-        let (cx, cy) = (cx.0, cy.0);
-        let (mut x, mut y) = (0.0f64, 0.0f64);
-        for n in 0..CAP {
-            (dx, dy) = (2.0 * (x * dx - y * dy) + 1.0, 2.0 * (x * dy + y * dx));
-            (x, y) = (x * x - y * y + cx, 2.0 * x * y + cy);
-            if x * x + y * y > BAILOUT2 {
-                return end(n, x, y, dx, dy);
-            }
+    // Matrice des dérivées : valable aussi pour les formules à miroir.
+    let mut j = if grow == 0.0 { [1.0, 0.0, 0.0, 1.0] } else { [0.0; 4] };
+    for n in 0..CAP {
+        let (x, y) = (z[0].hi(), z[1].hi());
+        let s = cross_sign(f, x * y);
+        j = [
+            2.0 * (x * j[0] - y * j[2]) + grow,
+            2.0 * (x * j[1] - y * j[3]),
+            2.0 * s * (y * j[0] + x * j[2]),
+            2.0 * s * (y * j[1] + x * j[3]) + grow,
+        ];
+        z = step(f, z, c);
+        let (x, y) = (z[0].hi(), z[1].hi());
+        let r2 = x * x + y * y;
+        if r2 > BAILOUT2 {
+            let r = r2.sqrt();
+            let g = [(x * j[0] + y * j[2]) / r, (x * j[1] + y * j[3]) / r];
+            return Some(Sample {
+                mu: n as f64 + 1.0 - r.log2().log2(),
+                dist: r * r.ln() / (g[0] * g[0] + g[1] * g[1]).sqrt().max(1e-300),
+            });
         }
     }
     None
 }
 
-fn grid(c: [Dd; 2], r: f64, nx: usize, ny: usize) -> Vec<Option<Sample>> {
+fn grid(f: Formula, c: [Dd; 2], r: f64, nx: usize, ny: usize) -> Vec<Option<Sample>> {
     let fine = r < 1e-9;
     let mut v = Vec::with_capacity(nx * ny);
     for j in 0..ny {
         for i in 0..nx {
             let u = ((i as f64 + 0.5) / nx as f64 * 2.0 - 1.0) * r * 16.0 / 9.0;
             let w = ((j as f64 + 0.5) / ny as f64 * 2.0 - 1.0) * r;
-            v.push(escape(c[0] + u.into(), c[1] + w.into(), fine));
+            let p = [c[0] + u.into(), c[1] + w.into()];
+            v.push(if fine { escape(f, p) } else { escape(f, [p[0].0, p[1].0]) });
         }
     }
     v
 }
 
 /// Régions de départ connues pour leur richesse (centre, rayon).
-const SEEDS: [(f64, f64, f64); 14] = [
+const MANDELBROT: [(f64, f64, f64); 14] = [
     (-0.7436, 0.1318, 0.0020),
     (-0.7445, 0.1217, 0.0015),
     (-0.7470, 0.1070, 0.0020),
@@ -103,15 +148,65 @@ const SEEDS: [(f64, f64, f64); 14] = [
     (-0.1011, 0.9563, 0.0120),
 ];
 
-pub(super) fn descend(rng: &mut Rng) -> Option<[Dd; 2]> {
-    let (sx, sy, sr) = SEEDS[rng.below(SEEDS.len())];
-    let flip = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+const SHIP: [(f64, f64, f64); 9] = [
+    (-1.7550, -0.0300, 0.050),
+    (-1.7700, -0.0400, 0.020),
+    (-1.6200, -0.0020, 0.020),
+    (-1.8610, -0.0020, 0.010),
+    (-1.9410, -0.0010, 0.005),
+    (-0.5150, -0.5200, 0.100),
+    (0.4500, -1.0300, 0.150),
+    (-1.2000, -0.1800, 0.150),
+    (-0.6500, -0.9000, 0.200),
+];
+const TRICORN: [(f64, f64, f64); 6] = [
+    (-1.2500, 0.0800, 0.150),
+    (0.3000, 0.6000, 0.200),
+    (0.6000, 1.0500, 0.200),
+    (-1.4000, 0.0200, 0.080),
+    (-0.4500, 0.8000, 0.200),
+    (0.4200, 0.7500, 0.100),
+];
+/// Constantes de Julia connues pour leurs spirales et leurs dentelles.
+const JULIA: [[f64; 2]; 10] = [
+    [-0.8, 0.156],
+    [-0.7269, 0.1889],
+    [0.285, 0.0125],
+    [-0.4, 0.6],
+    [-0.835, -0.2321],
+    [-0.70176, -0.3842],
+    [0.355, 0.355],
+    [-0.54, 0.54],
+    [-0.7436, 0.1318],
+    [-0.162, 1.041],
+];
+
+pub const FORMULAS: usize = 4;
+fn pick(rng: &mut Rng, which: usize) -> (Formula, (f64, f64, f64)) {
+    match which {
+        0 => (Formula::Mandelbrot, MANDELBROT[rng.below(MANDELBROT.len())]),
+        1 => {
+            let c = JULIA[rng.below(JULIA.len())];
+            let j = |v: f64, r: f32| v + (r as f64 - 0.5) * 0.002;
+            let c = [j(c[0], rng.unit()), j(c[1], rng.unit())];
+            let (x, y) = (rng.unit() as f64 - 0.5, rng.unit() as f64 - 0.5);
+            (Formula::Julia(c), (x * 1.4, y * 0.8, 0.5))
+        }
+        2 => (Formula::Ship, SHIP[rng.below(SHIP.len())]),
+        _ => (Formula::Tricorn, TRICORN[rng.below(TRICORN.len())]),
+    }
+}
+
+pub(super) fn descend(rng: &mut Rng, which: usize) -> Option<(Formula, [Dd; 2])> {
+    let (f, (sx, sy, sr)) = pick(rng, which);
+    let mirror = matches!(f, Formula::Mandelbrot | Formula::Tricorn);
+    let flip = if mirror && rng.unit() < 0.5 { -1.0 } else { 1.0 };
     let mut c = [Dd::from(sx), Dd::from(sy * flip)];
     let mut r = sr;
     const NX: usize = 26;
     const NY: usize = 16;
     while r > END_RADIUS * 0.3 {
-        let g = grid(c, r, NX, NY);
+        let g = grid(f, c, r, NX, NY);
         let mut best: Vec<(f64, usize, usize)> = vec![];
         for j in 1..NY - 1 {
             for i in 1..NX - 1 {
@@ -139,21 +234,22 @@ pub(super) fn descend(rng: &mut Rng) -> Option<[Dd; 2]> {
             let u = ((i as f64 + 0.5) / NX as f64 * 2.0 - 1.0) * r * 16.0 / 9.0;
             let w = ((j as f64 + 0.5) / NY as f64 * 2.0 - 1.0) * r;
             let c = [c[0] + u.into(), c[1] + w.into()];
-            measure(c, next).reject(next).is_none().then_some(c)
+            measure(f, c, next).reject(next, 0.0).is_none().then_some(c)
         })?;
         r = next;
     }
-    Some(c)
+    Some((f, c))
 }
 
 /// Contrôle une vue. `px` : taille d'un pixel par rapport au rayon.
-pub(super) fn measure(c: [Dd; 2], r: f64) -> Level {
-    let g = grid(c, r, 28, 16);
+pub(super) fn measure(f: Formula, c: [Dd; 2], r: f64) -> Level {
+    let g = grid(f, c, r, 28, 16);
     let px = r / 540.0; // référence : image de 1080 lignes
     let mut mu: Vec<f32> = g.iter().flatten().map(|s| s.mu as f32).collect();
     let n = g.len() as f32;
     let inside = 1.0 - mu.len() as f32 / n;
     let busy = g.iter().flatten().filter(|s| s.dist < 0.6 * px).count() as f32 / n;
+    let flat = g.iter().flatten().filter(|s| s.dist > 0.22 * r).count() as f32 / n;
     if mu.is_empty() {
         return Level { inside, ..Default::default() };
     }
@@ -162,19 +258,20 @@ pub(super) fn measure(c: [Dd; 2], r: f64) -> Level {
     let (lo, hi) = (q(0.02), q(0.88));
     let max_iter = (q(0.995) * 1.25 + 60.0).min(CAP as f32);
     let mean = (mu.iter().sum::<f32>() + inside * n * max_iter) / n - lo;
-    Level { lo, hi, max_iter, inside, busy, mean }
+    Level { lo, hi, max_iter, inside, busy, flat, mean }
 }
 
 impl Level {
     /// Pourquoi cette vue ne doit pas être montrée, s'il y a une raison.
-    pub(super) fn reject(&self, r: f64) -> Option<&'static str> {
+    /// `slack` : tolérance pour les vues intermédiaires, entre deux étapes choisies.
+    pub(super) fn reject(&self, r: f64, slack: f32) -> Option<&'static str> {
         // La vue d'ensemble contient forcément le corps noir de l'ensemble.
         let black = if r > 0.01 { 0.46 } else { 0.28 };
         if self.inside > black {
             Some("trop de noir")
-        } else if self.busy > 0.40 || self.inside + self.busy > black + 0.2 {
+        } else if self.busy > 0.40 + slack || self.inside + self.busy > black + 0.2 + slack {
             Some("fouillis")
-        } else if self.hi - self.lo < 4.0 {
+        } else if self.hi - self.lo < 4.0 || self.flat > 0.42 + slack {
             Some("presque uni")
         } else if self.mean > 420.0 {
             Some("trop lent à calculer")
@@ -184,9 +281,11 @@ impl Level {
     }
 }
 
-pub fn search(rng: &mut Rng, id: u64) -> Plan {
-    loop {
-        let Some(c) = descend(rng) else { continue };
+/// Cherche une destination ; abandonne après quelques essais pour laisser leur tour
+/// aux autres fractales.
+pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
+    (0..40).find_map(|_| {
+        let (f, c) = descend(rng, which)?;
         // Du plus profond au plus large : le voyage commence à la vue la plus large
         // à partir de laquelle tout est beau.
         let widest = 0.35 + 0.35 * rng.unit() as f64;
@@ -195,22 +294,27 @@ pub fn search(rng: &mut Rng, id: u64) -> Plan {
         let mut start_radius = 0.0;
         for k in (0..count).rev() {
             let r = widest * 0.5f64.powi(k);
-            let l = measure(c, r);
-            if l.reject(r).is_some() {
+            let l = measure(f, c, r);
+            if l.reject(r, 0.1).is_some() {
                 break;
             }
             levels.push(l);
             start_radius = r;
         }
         levels.reverse();
-        if start_radius < 0.003 {
-            continue;
+        if start_radius < if f == Formula::Mandelbrot { 0.003 } else { 0.0005 } {
+            return None;
         }
         // Un trajet trop dépouillé (simples branches) ne vaut pas le voyage.
         let deep = &levels[levels.len() / 5..];
         let rich = deep.iter().map(|l| l.hi - l.lo).sum::<f32>() / deep.len() as f32;
-        if rich < 24.0 {
-            continue;
+        let wanted = match f {
+            Formula::Mandelbrot => 24.0,
+            Formula::Julia(_) => 18.0,
+            _ => 14.0,
+        };
+        if rich < wanted {
+            return None;
         }
         // Adoucit les réglages le long du trajet : pas d'à-coup de couleur.
         for _ in 0..2 {
@@ -223,18 +327,32 @@ pub fn search(rng: &mut Rng, id: u64) -> Plan {
                 levels[i].max_iter = levels[i].max_iter.max(m(|l| l.max_iter));
             }
         }
-        let mut orbit = vec![[0.0, 0.0]];
-        let (mut x, mut y) = (Dd::default(), Dd::default());
-        for _ in 0..CAP + 1 {
-            let xy = x * y;
-            (x, y) = (x * x - y * y + c[0], xy + xy + c[1]);
-            orbit.push([x.0, y.0]);
-            if x.0 * x.0 + y.0 * y.0 > 64.0 {
-                break;
+        let run = |mut z: [Dd; 2], c: [Dd; 2]| {
+            let mut o = vec![[z[0].0, z[1].0]];
+            for _ in 0..CAP {
+                z = step(f, z, c);
+                o.push([z[0].0, z[1].0]);
+                if z[0].0 * z[0].0 + z[1].0 * z[1].0 > 64.0 {
+                    break;
+                }
             }
-        }
-        return Plan { id, start_radius, levels, orbit, center: [c[0].0, c[1].0] };
-    }
+            o
+        };
+        let zero = [Dd::default(); 2];
+        let (orbit, rebase) = match f {
+            // Deux trajectoires à la suite : celle du centre, puis celle du point zéro,
+            // sur laquelle se recaler quand un pixel passe près de zéro.
+            Formula::Julia(k) => {
+                let k = [k[0].into(), k[1].into()];
+                let mut o = run(c, k);
+                let n = o.len();
+                o.extend(run(zero, k));
+                (o, n)
+            }
+            _ => (run(zero, c), 0),
+        };
+        Some(Plan { id, formula: f, start_radius, levels, orbit, rebase, center: [c[0].0, c[1].0] })
+    })
 }
 
 /// Début du calcul fait une fois pour toute l'image : écart ≈ a·d + b·d² + c·d³,
@@ -259,6 +377,7 @@ impl Plan {
             max_iter: m(a.max_iter, b.max_iter),
             inside: m(a.inside, b.inside),
             busy: m(a.busy, b.busy),
+            flat: m(a.flat, b.flat),
             mean: m(a.mean, b.mean),
         }
     }
@@ -268,11 +387,21 @@ impl Plan {
         let mul = |p: [f64; 2], q: [f64; 2]| [p[0] * q[0] - p[1] * q[1], p[0] * q[1] + p[1] * q[0]];
         let len = |p: [f64; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
         let mut s = Skip::default();
-        for n in 0..self.orbit.len().saturating_sub(2) {
+        let (mut add, mut len_ref) = (radius, self.orbit.len());
+        match self.formula {
+            Formula::Julia(_) => {
+                s.a = [radius, 0.0];
+                (add, len_ref) = (0.0, self.rebase);
+            }
+            Formula::Mandelbrot => {}
+            // Les miroirs interdisent ce raccourci.
+            _ => return s,
+        }
+        for n in 0..len_ref.saturating_sub(2) {
             let z2 = [2.0 * self.orbit[n][0], 2.0 * self.orbit[n][1]];
             let (za, zb, zc) = (mul(z2, s.a), mul(z2, s.b), mul(z2, s.c));
             let (aa, ab) = (mul(s.a, s.a), mul(s.a, s.b));
-            let a = [za[0] + radius, za[1]];
+            let a = [za[0] + add, za[1]];
             let b = [zb[0] + aa[0], zb[1] + aa[1]];
             let c = [zc[0] + 2.0 * ab[0], zc[1] + 2.0 * ab[1]];
             if len(c) * reach * reach > 2e-4 * len(a) || len(a) * reach > 1e-2 {

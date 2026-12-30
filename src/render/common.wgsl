@@ -2,12 +2,12 @@
 struct Layer {
     res: vec4f,      // taille rendue, inverse
     jitter: vec4f,   // décalage en pixels (xy), temps, historique valide (0/1)
-    music: vec4f,    // graves, médiums, aigus, accent
+    music: vec4f,    // graves, respiration, éclat du kick, accent du kick
     color: vec4f,    // décalage de palette
     out_res: vec4f,  // taille finale, inverse
     pal: array<vec4f, 6>,
     glow: vec4f,
-    p: array<vec4f, 10>,
+    p: array<vec4f, 13>,
 };
 @group(0) @binding(0) var<uniform> L: Layer;
 

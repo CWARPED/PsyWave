@@ -1,18 +1,20 @@
 //! Mise en scène : transforme les mesures musicales en mouvements lissés.
 //! Ne connaît ni la source audio ni la carte graphique.
-pub mod bulb;
 pub mod dd;
 #[cfg(test)]
 mod diag;
 pub mod flight;
+pub mod infinite;
+pub mod orbit;
 pub mod palette;
 
 use crate::analysis::Features;
-use bulb::Bulb;
-use flight::{END_RADIUS, Plan};
+use flight::{END_RADIUS, FORMULAS, Formula, Plan};
+use infinite::{Dive, Fold, TRIPS};
+use orbit::{Orbiter, Shape};
 use palette::{PALETTES, Palette};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, sync_channel};
+use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
 
 pub struct Rng(u64);
 impl Rng {
@@ -66,15 +68,20 @@ struct Flight {
 }
 
 enum Scene {
-    Mandelbrot(Flight),
-    Mandelbulb { bulb: Box<Bulb>, prev: bulb::Camera, age: f32 },
+    Flight(Flight),
+    Orbit { orbiter: Box<Orbiter>, prev: orbit::Camera },
+    Dive(Box<Dive>),
 }
 
 struct Layer {
+    kind: Kind,
     scene: Scene,
     serial: u64,
     color: f32,
+    age: f32,
 }
+
+pub const PARAMS: usize = 13;
 
 /// Ce que le rendu doit dessiner pour une image d'une couche.
 pub struct LayerView {
@@ -82,13 +89,47 @@ pub struct LayerView {
     pub serial: u64,
     pub kind: Kind,
     pub color_offset: f32,
-    pub params: [[f32; 4]; 10],
+    pub params: [[f32; 4]; PARAMS],
     pub plan: Option<Arc<Plan>>,
 }
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
-    Mandelbrot = 0,
-    Mandelbulb = 1,
+    Mandelbrot,
+    Julia,
+    Ship,
+    Tricorn,
+    Bulb,
+    Box,
+    Sponge,
+    Crystal,
+}
+impl Kind {
+    pub const ALL: [Kind; 8] = [
+        Kind::Mandelbrot,
+        Kind::Julia,
+        Kind::Ship,
+        Kind::Tricorn,
+        Kind::Bulb,
+        Kind::Box,
+        Kind::Sponge,
+        Kind::Crystal,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Mandelbrot => "Mandelbrot",
+            Kind::Julia => "Julia",
+            Kind::Ship => "Navire en feu",
+            Kind::Tricorn => "Tricorne",
+            Kind::Bulb => "Mandelbulb",
+            Kind::Box => "Mandelbox",
+            Kind::Sponge => "Éponge infinie",
+            Kind::Crystal => "Cristal infini",
+        }
+    }
+    pub fn solid(self) -> bool {
+        matches!(self, Kind::Bulb | Kind::Box | Kind::Sponge | Kind::Crystal)
+    }
 }
 
 pub struct View {
@@ -96,7 +137,7 @@ pub struct View {
     /// 0 = couche 0 seule, 1 = couche 1 seule.
     pub mix: f32,
     pub palette: Palette,
-    /// graves, médiums, aigus, accent (lissés, intensité comprise)
+    /// Graves, respiration lente des graves, éclat du kick, accent du kick.
     pub music: [f32; 4],
     pub ring: [f32; 2],
     pub time: f32,
@@ -107,38 +148,68 @@ pub struct Director {
     layers: [Option<Layer>; 2],
     current: usize,
     transition: Option<f32>,
-    pending: Option<f32>,
-    pending_kind: Option<Kind>,
-    plans: Receiver<Plan>,
+    /// Fractale demandée et délai restant pour attendre un kick.
+    pending: Option<(Kind, f32)>,
+    solid: bool,
+    recent: Vec<Kind>,
+    plans: Vec<Receiver<Plan>>,
     rng: Rng,
     serial: u64,
     time: f32,
     bass: Spring,
-    mid: Spring,
-    treble: Spring,
     drive: Spring,
     swell: Spring,
+    kick: Spring,
     ring: [f32; 2],
     seen: (u32, u32),
-    palette: usize,
+    /// Position dans la suite des palettes : 1,5 = à mi-chemin entre la 2e et la 3e.
+    palette: f32,
     shown: Palette,
+    pub evolve: bool,
     pub intensity: f32,
     pub soft: bool,
 }
 
 const FADE: f32 = 3.2;
+/// Durée minimale d'une scène avant qu'un passage fort puisse la changer.
+const STAY: f32 = 45.0;
+/// Durée des scènes sans fin naturelle.
+const LONG: f32 = 90.0;
 
 impl Director {
     pub fn new(seed: u64) -> Self {
-        let (tx, plans) = sync_channel(2);
-        // Deux destinations toujours prêtes d'avance, calculées hors de l'image.
+        Self::starting(seed, Kind::Mandelbrot)
+    }
+
+    pub fn starting(seed: u64, first: Kind) -> Self {
+        // Une destination toujours prête par fractale, calculée hors de l'image.
+        let (txs, plans): (Vec<_>, Vec<_>) = (0..FORMULAS).map(|_| sync_channel(1)).unzip();
+        let lead = first as usize;
         std::thread::Builder::new()
             .name("destinations".into())
             .spawn(move || {
                 let mut rng = Rng::new(seed ^ 0xA5A5);
-                for id in 1.. {
-                    if tx.send(flight::search(&mut rng, id)).is_err() {
-                        return;
+                let mut ready: [Option<Plan>; FORMULAS] = Default::default();
+                let mut id = 0;
+                loop {
+                    let mut busy = false;
+                    for k in 0..FORMULAS {
+                        let which = (k + lead) % FORMULAS;
+                        if ready[which].is_none() {
+                            id += 1;
+                            ready[which] = flight::search(&mut rng, id, which);
+                            busy = true;
+                        }
+                        if let Some(p) = ready[which].take() {
+                            match txs[which].try_send(p) {
+                                Ok(()) => {}
+                                Err(TrySendError::Full(p)) => ready[which] = Some(p),
+                                Err(TrySendError::Disconnected(_)) => return,
+                            }
+                        }
+                    }
+                    if !busy {
+                        std::thread::sleep(std::time::Duration::from_millis(250));
                     }
                 }
             })
@@ -148,89 +219,112 @@ impl Director {
             current: 0,
             transition: None,
             pending: None,
-            pending_kind: None,
+            solid: first.solid(),
+            recent: vec![first],
             plans,
             rng: Rng::new(seed),
             serial: 0,
             time: 0.0,
             bass: Spring::at(0.0),
-            mid: Spring::at(0.0),
-            treble: Spring::at(0.0),
             drive: Spring::at(0.0),
             swell: Spring::at(0.0),
+            kick: Spring::at(0.0),
             ring: [9.0, 0.0],
             seen: (0, 0),
-            palette: 0,
+            palette: 0.0,
             shown: PALETTES[0],
+            evolve: false,
             intensity: 1.0,
             soft: false,
         };
-        d.layers[0] = d.make(Kind::Mandelbrot, true);
+        d.layers[0] = d.make(first, true);
         d
     }
 
     fn make(&mut self, kind: Kind, wait: bool) -> Option<Layer> {
         let scene = match kind {
-            Kind::Mandelbrot => {
-                let plan =
-                    if wait { self.plans.recv().ok()? } else { self.plans.try_recv().ok()? };
+            Kind::Mandelbrot | Kind::Julia | Kind::Ship | Kind::Tricorn => {
+                let rx = &self.plans[kind as usize];
+                let plan = if wait { rx.recv().ok()? } else { rx.try_recv().ok()? };
                 let r = plan.start_radius.ln();
-                let angle = self.rng.unit() * std::f32::consts::TAU;
-                Scene::Mandelbrot(Flight {
-                    plan: Arc::new(plan),
-                    log_radius: r,
-                    angle,
-                    prev: (r, angle),
-                })
+                // Le navire garde ses mâts vers le haut ; les autres tournent librement.
+                let angle = match kind {
+                    Kind::Ship => std::f32::consts::PI + 0.6 * (self.rng.unit() - 0.5),
+                    _ => self.rng.unit() * std::f32::consts::TAU,
+                };
+                Scene::Flight(Flight { plan: Arc::new(plan), log_radius: r, angle, prev: (r, angle) })
             }
-            Kind::Mandelbulb => {
-                let bulb = Box::new(Bulb::new(self.rng.unit()));
-                let prev = bulb.cam;
-                Scene::Mandelbulb { bulb, prev, age: 0.0 }
+            Kind::Bulb | Kind::Box => {
+                let shape = if kind == Kind::Bulb { Shape::Bulb } else { Shape::Box };
+                let orbiter = Box::new(Orbiter::new(shape, self.rng.unit()));
+                let prev = orbiter.cam;
+                Scene::Orbit { orbiter, prev }
+            }
+            Kind::Sponge | Kind::Crystal => {
+                let fold = if kind == Kind::Sponge { Fold::Sponge } else { Fold::Crystal };
+                let trips: Vec<_> = TRIPS.iter().filter(|t| t.fold == fold).collect();
+                let trip = *trips[self.rng.below(trips.len())];
+                Scene::Dive(Box::new(Dive::new(trip, &mut self.rng)?))
             }
         };
         self.serial += 1;
-        Some(Layer { scene, serial: self.serial, color: self.rng.unit() })
+        Some(Layer { kind, scene, serial: self.serial, color: self.rng.unit(), age: 0.0 })
     }
 
+    fn layer(&self) -> Option<&Layer> {
+        self.layers[self.current].as_ref()
+    }
     pub fn kind(&self) -> Kind {
-        match self.layers[self.current].as_ref().map(|l| &l.scene) {
-            Some(Scene::Mandelbulb { .. }) => Kind::Mandelbulb,
-            _ => Kind::Mandelbrot,
-        }
+        self.layer().map_or(Kind::Mandelbrot, |l| l.kind)
     }
     pub fn palette_name(&self) -> &'static str {
-        PALETTES[self.palette].name
+        PALETTES[self.palette.round() as usize % PALETTES.len()].name
     }
     pub fn next_palette(&mut self) {
-        self.palette = (self.palette + 1) % PALETTES.len();
+        self.palette = (self.palette.round() + 1.0) % PALETTES.len() as f32;
     }
     /// Rayon actuel du zoom 2D, pour l'affichage des mesures.
     pub fn radius(&self) -> Option<f64> {
-        match &self.layers[self.current].as_ref()?.scene {
-            Scene::Mandelbrot(f) => Some(f.log_radius.exp()),
+        match &self.layer()?.scene {
+            Scene::Flight(f) => Some(f.log_radius.exp()),
             _ => None,
         }
     }
     pub fn clearance(&self) -> Option<f32> {
-        match &self.layers[self.current].as_ref()?.scene {
-            Scene::Mandelbulb { bulb, .. } => Some(bulb.clearance),
+        match &self.layer()?.scene {
+            Scene::Orbit { orbiter, .. } => Some(orbiter.clearance),
+            Scene::Dive(d) => Some(d.clearance),
             _ => None,
         }
     }
-    /// Demande l'autre fractale, au plus tôt (touche Espace).
-    pub fn switch(&mut self) {
-        let other = match self.kind() {
-            Kind::Mandelbrot => Kind::Mandelbulb,
-            Kind::Mandelbulb => Kind::Mandelbrot,
-        };
-        self.request(other, 0.0);
-    }
-    fn request(&mut self, kind: Kind, patience: f32) {
-        if self.transition.is_none() && self.pending.is_none() {
-            self.pending = Some(patience);
-            self.pending_kind = Some(kind);
+
+    /// Une autre fractale du même mode, en évitant les dernières vues.
+    fn another(&mut self) -> Kind {
+        let family: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.solid() == self.solid).collect();
+        let keep = family.len() - 2;
+        self.recent.retain(|k| k.solid() == self.solid);
+        while self.recent.len() > keep {
+            self.recent.remove(0);
         }
+        let now = self.kind();
+        let fresh: Vec<Kind> =
+            family.into_iter().filter(|k| !self.recent.contains(k) && *k != now).collect();
+        fresh[self.rng.below(fresh.len())]
+    }
+    /// Fractale suivante, sans changer de mode. Renvoie celle qui arrive.
+    pub fn next(&mut self) -> Option<Kind> {
+        (self.transition.is_none()).then(|| {
+            let k = self.another();
+            self.pending = Some((k, 0.0));
+            k
+        })
+    }
+    /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
+    pub fn toggle_mode(&mut self) -> bool {
+        self.solid = !self.solid;
+        let k = self.another();
+        self.pending = Some((k, 0.0));
+        self.solid
     }
 
     pub fn update(&mut self, dt: f32, f: &Features) -> View {
@@ -238,68 +332,70 @@ impl Director {
         self.time = (self.time + dt) % 7200.0;
         let k = self.intensity * if self.soft { 0.45 } else { 1.0 };
 
+        // Seuls les graves et la grosse caisse agissent. Médiums et aigus sont ignorés.
         // Les mouvements passent par des ressorts ; la lumière peut être plus vive.
-        self.bass.step(f.bass * k, dt, 0.11);
-        self.mid.step(f.mid * k, dt, 0.5);
-        self.treble.step(f.treble * k, dt, 0.09);
-        self.drive.step((0.75 * f.bass + 0.5 * f.energy * f.presence) * k, dt, 0.7);
-        let signed = (f.mid - 0.45) * 2.0 * f.presence * k;
-        self.swell.step(signed, dt, 0.9);
+        let push = (0.6 * f.bass + 0.6 * f.kick).min(1.0) * k;
+        self.bass.step(push, dt, 0.11);
+        self.kick.step(f.kick * k, dt, 0.09);
+        self.drive.step((0.9 * f.bass + 0.35 * f.energy * f.presence) * k, dt, 0.6);
+        self.swell.step((f.bass - 0.4) * 1.6 * f.presence * k, dt, 1.4);
 
-        if f.onsets != self.seen.0 {
-            self.seen.0 = f.onsets;
-            if f.onset_strength > 0.6 && self.ring[0] > 0.55 {
-                self.ring = [0.0, f.onset_strength * k];
+        if f.kicks != self.seen.0 {
+            self.seen.0 = f.kicks;
+            if f.kick_strength > 0.6 && self.ring[0] > 0.4 {
+                self.ring = [0.0, f.kick_strength * k];
             }
         }
         self.ring[0] += dt * 1.5;
 
-        if f.surges != self.seen.1 {
-            self.seen.1 = f.surges;
-            let other = match self.kind() {
-                Kind::Mandelbrot => Kind::Mandelbulb,
-                Kind::Mandelbulb => Kind::Mandelbrot,
-            };
-            // Attend le prochain battement, une seconde au plus.
-            self.request(other, 1.0);
+        let (age, ended) = match self.layer() {
+            Some(l) => (
+                l.age,
+                match &l.scene {
+                    Scene::Flight(s) => s.log_radius < END_RADIUS.ln() + 2.5,
+                    _ => l.age > LONG,
+                },
+            ),
+            None => (0.0, true),
+        };
+        let surge = f.surges != self.seen.1;
+        self.seen.1 = f.surges;
+        if self.transition.is_none() && self.pending.is_none() && (ended || (surge && age > STAY)) {
+            // Attend le prochain kick, une seconde au plus.
+            self.pending = Some((self.another(), 1.0));
         }
 
         let (drive, swell, bass) = (self.drive.x, self.swell.x, self.bass.x);
         for l in self.layers.iter_mut().flatten() {
+            l.age += dt;
             l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
             match &mut l.scene {
-                Scene::Mandelbrot(s) => {
+                Scene::Flight(s) => {
                     // Près de la fin, on freine : la suivante arrive en fondu.
                     let left = (s.log_radius - END_RADIUS.ln()).clamp(0.0, 1.0);
-                    s.log_radius -= (dt * (0.13 + 0.34 * drive)) as f64 * left;
-                    s.angle += dt * (0.02 + 0.05 * swell);
+                    s.log_radius -= (dt * (0.13 + 0.36 * drive)) as f64 * left;
+                    s.angle += dt * (0.02 + 0.04 * swell);
                 }
-                Scene::Mandelbulb { bulb, age, .. } => {
-                    *age += dt;
-                    bulb.update(dt, drive, swell);
-                }
+                Scene::Orbit { orbiter, .. } => orbiter.update(dt, drive, swell),
+                Scene::Dive(d) => d.update(dt, 0.13 + 0.40 * drive, 0.05 + 0.05 * swell),
             }
         }
 
-        // Fin naturelle d'une scène.
-        let ending = match self.layers[self.current].as_ref().map(|l| &l.scene) {
-            Some(Scene::Mandelbrot(s)) => (s.log_radius < END_RADIUS.ln() + 2.5).then_some(Kind::Mandelbulb),
-            Some(Scene::Mandelbulb { age, .. }) => (*age > 70.0).then_some(Kind::Mandelbrot),
-            None => Some(Kind::Mandelbulb),
-        };
-        if let Some(k) = ending {
-            self.request(k, 0.5);
-        }
-        if let Some(p) = &mut self.pending {
-            *p -= dt;
-            let on_beat = f.tempo_conf > 0.4 && f.beat_phase < 0.08;
-            if *p <= 0.0 || on_beat {
-                let kind = self.pending_kind.unwrap_or(Kind::Mandelbulb);
-                // Si aucune destination n'est prête, on réessaie à l'image suivante.
+        if let Some((kind, wait)) = &mut self.pending
+            && self.transition.is_none()
+        {
+            *wait -= dt;
+            let (kind, wait) = (*kind, *wait);
+            if wait <= 0.0 || self.seen.0 != 0 && f.kick > 0.3 {
+                // Destination pas encore prête : on patiente, puis on en prend une autre.
                 if let Some(l) = self.make(kind, false) {
                     self.layers[1 - self.current] = Some(l);
                     self.transition = Some(0.0);
                     self.pending = None;
+                    self.recent.push(kind);
+                } else if wait < -1.5 {
+                    self.recent.push(kind);
+                    self.pending = Some((self.another(), 0.0));
                 }
             }
         }
@@ -316,72 +412,106 @@ impl Director {
                 mix = self.current as f32;
             }
         }
-        self.shown.approach(&PALETTES[self.palette], 1.0 - (-dt / 0.8).exp());
 
-        let warp = 0.05 * self.mid.x;
-        let phase = self.time * 0.35;
-        // Pulsation : la vue avance sur les graves puis revient.
-        let pulse = (-0.075 * bass) as f64;
-        let layers = [0, 1].map(|i| {
-            self.layers[i].as_mut().map(|l| match &mut l.scene {
-                Scene::Mandelbrot(s) => {
-                    let lr = s.log_radius + pulse;
-                    let radius = lr.exp();
-                    let level = s.plan.level(radius);
-                    let skip = s.plan.skip(radius, 2.3);
-                    let (dr, da) = ((lr - s.prev.0).exp() as f32, s.angle - s.prev.1);
-                    s.prev = (lr, s.angle);
-                    let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-                    let mut p = [[0.0; 4]; 10];
-                    p[0] = [radius as f32, s.angle.cos(), s.angle.sin(), warp];
-                    p[1] = [level.max_iter, s.plan.orbit.len() as f32, skip.n as f32, phase];
-                    p[2] = v(skip.a, skip.b);
-                    p[3] = v(skip.c, [level.lo as f64, level.hi as f64]);
-                    p[4] = [dr * da.cos(), dr * da.sin(), 0.0, 0.0];
-                    LayerView {
-                        serial: l.serial,
-                        kind: Kind::Mandelbrot,
-                        color_offset: l.color,
-                        params: p,
-                        plan: Some(s.plan.clone()),
-                    }
-                }
-                Scene::Mandelbulb { bulb, prev, .. } => {
-                    let c = bulb.cam;
-                    let e = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
-                    // Même pulsation qu'en 2D, par l'ouverture de l'objectif.
-                    let fov = 0.72 * (1.0 - 0.06 * bass);
-                    let p = [
-                        e(c.pos, bulb.power),
-                        e(c.right, fov),
-                        e(c.up, bulb.twist),
-                        e(c.fwd, 0.0),
-                        e(prev.pos, 0.0),
-                        e(prev.right, 0.0),
-                        e(prev.up, 0.0),
-                        e(prev.fwd, 0.0),
-                        [0.0; 4],
-                        [0.0; 4],
-                    ];
-                    *prev = c;
-                    LayerView {
-                        serial: l.serial,
-                        kind: Kind::Mandelbulb,
-                        color_offset: l.color,
-                        params: p,
-                        plan: None,
-                    }
-                }
-            })
-        });
+        // Palette : fixe, ou en route vers la suivante si l'option est active.
+        let count = PALETTES.len();
+        if self.evolve {
+            self.palette = (self.palette + dt * (0.025 + 0.035 * drive)) % count as f32;
+        }
+        let at = self.palette as usize % count;
+        let mut wanted = PALETTES[at];
+        wanted.approach(&PALETTES[(at + 1) % count], self.palette.fract());
+        self.shown.approach(&wanted, 1.0 - (-dt / 0.8).exp());
+
+        let look = Look {
+            warp: 0.018 + 0.03 * swell.max(0.0),
+            phase: self.time * 0.35,
+            // Pulsation : la vue avance sur les graves puis revient.
+            pulse: 0.085 * bass,
+        };
+        let layers = [0, 1].map(|i| self.layers[i].as_mut().map(|l| l.view(&look)));
         View {
             layers,
             mix,
             palette: self.shown,
-            music: [bass, self.mid.x, self.treble.x, f.accent * k],
+            music: [bass, swell.max(0.0), 0.45 * self.kick.x, f.kick * k],
             ring: self.ring,
             time: self.time,
             soft: self.soft,
+        }
+    }
+}
+
+struct Look {
+    warp: f32,
+    phase: f32,
+    pulse: f32,
+}
+
+impl Layer {
+    fn view(&mut self, look: &Look) -> LayerView {
+        let mut p = [[0.0f32; 4]; PARAMS];
+        let mut plan = None;
+        let e = |a: [f32; 3], w: f32| [a[0], a[1], a[2], w];
+        let camera = |p: &mut [[f32; 4]; PARAMS], c: &orbit::Camera, old: &orbit::Camera| {
+            // Même pulsation qu'en 2D, par l'ouverture de l'objectif.
+            let fov = 0.72 * (1.0 - 0.8 * look.pulse);
+            p[..8].copy_from_slice(&[
+                e(c.pos, 0.0),
+                e(c.right, fov),
+                e(c.up, 0.0),
+                e(c.fwd, 0.0),
+                e(old.pos, 0.0),
+                e(old.right, 0.0),
+                e(old.up, 0.0),
+                e(old.fwd, 0.0),
+            ]);
+        };
+        match &mut self.scene {
+            Scene::Flight(s) => {
+                let lr = s.log_radius - look.pulse as f64;
+                let radius = lr.exp();
+                let level = s.plan.level(radius);
+                let skip = s.plan.skip(radius, 2.3);
+                let (dr, da) = ((lr - s.prev.0).exp() as f32, s.angle - s.prev.1);
+                s.prev = (lr, s.angle);
+                let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
+                let kind = match s.plan.formula {
+                    Formula::Mandelbrot => 0.0,
+                    Formula::Julia(_) => 1.0,
+                    Formula::Ship => 2.0,
+                    Formula::Tricorn => 3.0,
+                };
+                p[0] = [radius as f32, s.angle.cos(), s.angle.sin(), look.warp];
+                p[1] = [level.max_iter, s.plan.orbit.len() as f32, skip.n as f32, look.phase];
+                p[2] = v(skip.a, skip.b);
+                p[3] = v(skip.c, [level.lo as f64, level.hi as f64]);
+                p[4] = [dr * da.cos(), dr * da.sin(), 0.0, 0.0];
+                p[5] = [s.plan.rebase as f32, kind, 0.0, 0.0];
+                plan = Some(s.plan.clone());
+            }
+            Scene::Orbit { orbiter, prev } => {
+                camera(&mut p, &orbiter.cam, prev);
+                *prev = orbiter.cam;
+                p[8] = [0.0, 0.0, 0.0, 1.0];
+                p[9] = [orbiter.power, orbiter.twist, 0.0, 1.0];
+            }
+            Scene::Dive(d) => {
+                camera(&mut p, &d.cam, &d.prev);
+                p[3][3] = 1.0;
+                p[8] = e(d.center, d.r);
+                p[9] = [d.shape.scale, d.steps as f32, (d.trip.fold == Fold::Crystal) as u8 as f32, 0.0];
+                for i in 0..3 {
+                    p[10 + i] = e(d.shape.rot[i], d.shape.offset[i]);
+                }
+            }
+        }
+        LayerView {
+            serial: self.serial,
+            kind: self.kind,
+            color_offset: self.color,
+            params: p,
+            plan,
         }
     }
 }

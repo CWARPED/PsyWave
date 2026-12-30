@@ -1,5 +1,5 @@
 //! Rejoue un morceau image par image : captures, temps GPU, luminosité (flashs).
-//! banc <audio|-> <largeur> <hauteur> <ips> <début s> <durée s> <dossier> [échelle fixe|auto] [1 capture toutes les N s] [graine] [doux]
+//! banc <audio|-> <largeur> <hauteur> <ips> <début s> <durée s> <dossier> [échelle fixe|auto] [1 capture toutes les N s] [graine] [doux|-] [budget ms] [fractale à garder, ex. Julia]
 use psywave::{analysis::{Analyzer, Features}, render::{Gpu, Renderer}, scene::{Director, Kind}};
 fn main() {
     env_logger::init();
@@ -28,7 +28,8 @@ fn main() {
         Some(s) => { r.adapt.scale = s; r.adapt.enabled = false; }
         None => r.adapt.budget_ms = num(11, 1000.0 / 60.0 * 0.8),
     }
-    let mut d = Director::new(num(9, 1.0) as u64);
+    let only = a.get(12).and_then(|n| Kind::ALL.into_iter().find(|k| format!("{k:?}") == *n));
+    let mut d = Director::starting(num(9, 1.0) as u64, only.unwrap_or(Kind::Mandelbrot));
     d.soft = a.get(10).is_some_and(|s| s == "doux");
     let mut an = Analyzer::new();
     let mut pos = ((start - 15.0).max(0.0) * 48000.0) as usize;
@@ -37,7 +38,7 @@ fn main() {
     pos = from;
     let dt = 1.0 / fps;
     let small = h <= 200; // petit format : on relit chaque image pour la luminosité
-    let (mut log, mut ms) = (String::from("t,ms,echelle,scene,G,M,A,accent,lum,cellules\n"), [vec![], vec![]]);
+    let (mut log, mut ms) = (String::from("t,ms,echelle,scene,G,M,A,accent,lum,cellules\n"), std::array::from_fn::<Vec<f32>, 8, _>(|_| vec![]));
     let mut next = 0.0;
     for i in 0..(secs * fps) as usize {
         let t = i as f32 * dt;
@@ -47,7 +48,7 @@ fn main() {
         let v = d.update(dt, &f);
         r.render(&v, dt, &view, |_| {});
         let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
-        if i > 10 { ms[(d.kind() == Kind::Mandelbulb) as usize].push(r.gpu_ms); }
+        if i > 10 { ms[d.kind() as usize].push(r.gpu_ms); }
         let (mut lum, mut cells) = (0.0, String::new());
         if small {
             let px = r.read_texture(&out);
@@ -77,7 +78,7 @@ fn main() {
         }
     }
     std::fs::write(format!("{dir}/mesures.csv"), log).unwrap();
-    for (n, mut v) in ["Mandelbrot", "Mandelbulb"].into_iter().zip(ms) {
+    for (n, mut v) in Kind::ALL.map(Kind::name).into_iter().zip(ms) {
         if v.is_empty() { continue }
         v.sort_by(f32::total_cmp);
         let q = |p: f32| v[((v.len() - 1) as f32 * p) as usize];

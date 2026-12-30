@@ -25,6 +25,11 @@ pub struct Features {
     /// Compteur et force de la dernière attaque.
     pub onsets: u32,
     pub onset_strength: f32,
+    /// Coups de grosse caisse : enveloppe 0..1, compteur et force du dernier.
+    /// Seules les fréquences sous 150 Hz comptent.
+    pub kick: f32,
+    pub kicks: u32,
+    pub kick_strength: f32,
     /// Battements par minute, 0 si inconnu.
     pub bpm: f32,
     /// Confiance dans le tempo, 0..1.
@@ -84,6 +89,11 @@ pub struct Analyzer {
     flux_dev: f32,
     flux_prev: [f32; 2],
     since_onset: f32,
+    low_prev: f32,
+    low_flux: [f32; 2],
+    low_mean: f32,
+    low_dev: f32,
+    since_kick: f32,
     short: f32,
     long: f32,
     since_surge: f32,
@@ -142,6 +152,11 @@ impl Analyzer {
             flux_dev: 0.0,
             flux_prev: [0.0; 2],
             since_onset: 1.0,
+            low_prev: 0.0,
+            low_flux: [0.0; 2],
+            low_mean: 0.0,
+            low_dev: 0.0,
+            since_kick: 1.0,
             short: 0.0,
             long: 0.0,
             since_surge: 0.0,
@@ -254,6 +269,28 @@ impl Analyzer {
         // L'accent monte en deux ou trois blocs (jamais d'un coup) puis retombe.
         let target = if self.since_onset < 0.025 { o.onset_strength } else { 0.0 };
         follow(&mut o.accent, target, 0.008, 0.18);
+
+        // Grosse caisse : même principe, sur les graves seuls. Une basse tenue ne
+        // compte pas, une basse qui frappe compte.
+        let m = (1.0 + bands[0] / (self.loud * 0.15).max(1e-6)).ln();
+        let rise = if active { (m - self.low_prev).max(0.0) } else { 0.0 };
+        self.low_prev = m.max(self.low_prev - 9.0 * HOP_SECS);
+        let low = rise + self.low_flux[0] + self.low_flux[1];
+        self.low_flux = [rise, self.low_flux[0]];
+        let limit = self.low_mean + 1.8 * self.low_dev + 0.22;
+        self.since_kick += HOP_SECS;
+        // Un claquement sec déborde un peu dans les graves : ils doivent peser vraiment.
+        let heavy = bands[0] > 0.5 * bands[1];
+        let kick = low > limit && heavy && self.since_kick > 0.15;
+        follow(&mut self.low_dev, (low - self.low_mean).abs(), 1.2, 1.2);
+        follow(&mut self.low_mean, low, 1.2, 1.2);
+        if kick {
+            self.since_kick = 0.0;
+            o.kicks = o.kicks.wrapping_add(1);
+            o.kick_strength = (0.55 + 0.5 * (low - limit)).min(1.0);
+        }
+        let target = if self.since_kick < 0.025 { o.kick_strength } else { 0.0 };
+        follow(&mut o.kick, target, 0.008, 0.20);
 
         // Passages forts : moyenne sur 1 s comparée aux 14 dernières secondes.
         let punch = rms + 2.0 * bands[0];

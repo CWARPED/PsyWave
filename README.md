@@ -1,14 +1,17 @@
 # PsyWave
 
 Fractales 2D et 3D en mouvement, pilotées par la musique. Rust + wgpu.
-État : étape 1, prototype (Mandelbrot, Mandelbulb, son du PC en direct).
+2D : Mandelbrot, Julia, Navire en feu, Tricorne.
+3D : Mandelbulb, Mandelbox, Éponge infinie, Cristal infini (zoom sans fin).
+Son du PC en direct ; seuls le kick et la basse agissent sur l'image.
 
     cargo build --release
     ./target/release/psywave            # plein écran
     ./target/release/psywave --fenetre  # fenêtre
+    ./target/release/psywave --3d       # démarre en 3D
     ./target/release/psywave --aide
 
-Espace fractale · P palette · D mode doux · F plein écran · I mesures · H aide · Échap quitter
+Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
 
 ## Organisation
 

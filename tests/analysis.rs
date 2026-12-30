@@ -137,3 +137,32 @@ fn passage_fort_detecte_une_fois() {
     assert_eq!(at.len(), 1);
     assert!((25.0..27.0).contains(&at[0]));
 }
+
+/// Charleston et caisse claire seules : aucun kick. Avec les kicks : tous retrouvés.
+#[test]
+fn seuls_les_graves_declenchent_un_kick() {
+    let n = noise(0.6, 16.0);
+    let hats: Vec<f32> = n
+        .iter()
+        .enumerate()
+        .map(|(i, x)| {
+            let t = i as f32 / SR;
+            // Bruit aigu (différence d'échantillons) toutes les 125 ms, caisse claire à 1 kHz.
+            let hat = (x - n[i.saturating_sub(1)]) * (-(t % 0.125) * 60.0).exp();
+            let snare = (-(t % 1.0) * 20.0).exp() * (t * 1000.0 * std::f32::consts::TAU).sin();
+            0.5 * hat + 0.4 * snare
+        })
+        .collect();
+    let v = run(&hats);
+    let ghosts = v.last().unwrap().kicks - v[200].kicks;
+    let both: Vec<f32> = hats.iter().zip(kicks(120.0, 0.6, 16.0)).map(|(a, b)| a + b).collect();
+    let v = run(&both);
+    let mut late = 0.0f32;
+    for w in v.windows(2).filter(|w| w[0].kicks != w[1].kicks) {
+        late = late.max(w[1].frame as f32 * HOP_SECS % 0.5);
+    }
+    let found = v.last().unwrap().kicks;
+    println!("kicks fantômes {ghosts} ; trouvés {found}/32 ; retard max {:.0} ms", late * 1e3);
+    assert_eq!(ghosts, 0);
+    assert!((30..=33).contains(&found) && late < 0.04);
+}
