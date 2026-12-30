@@ -204,9 +204,12 @@ let saisie = null;
 const VOL = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'];
 const libreEcran = (e) => !e.ctrlKey && !e.altKey && !e.metaKey && !e.target.matches?.('input, select, audio');
 // En vol 3D, la souris est prise comme dans un jeu. Échap la rend, un clic la reprend.
+// Seulement si une vraie souris a bougé : sans souris branchée, Chrome sous Linux plante.
+let souris = false;
+addEventListener('pointermove', (e) => { souris = e.pointerType === 'mouse'; }, true);
 const prise = () => document.pointerLockElement === canvas;
 async function prendre() {
-  if (prise() || !app.manual() || !app.solid() || document.body.classList.contains('tactile') || !canvas.requestPointerLock) return;
+  if (!souris || prise() || !app.manual() || !app.solid() || document.body.classList.contains('tactile') || !canvas.requestPointerLock) return;
   // Sans accélération du système quand le navigateur le permet.
   try { await canvas.requestPointerLock({ unadjustedMovement: true }); } catch { try { await canvas.requestPointerLock(); } catch { /* refusé : glisser marche toujours */ } }
 }

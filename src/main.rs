@@ -907,7 +907,7 @@ impl Screen {
         }
         self.renderer.adapt.budget_ms = 1000.0 / self.pace() * 0.75;
         // Jamais moins de ~900 lignes calculées, sauf fenêtre plus petite.
-        self.renderer.adapt.min = (900.0 / self.config.height as f32).clamp(0.4, 1.0);
+        self.renderer.adapt.min = (720.0 / self.config.height as f32).clamp(0.4, 1.0);
     }
 }
 
