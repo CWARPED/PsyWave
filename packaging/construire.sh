@@ -25,6 +25,14 @@ podman run --rm --security-opt label=disable -v "$PWD:$PWD" -v "$CARGO:$CARGO" -
   psywave-build "$CARGO/bin/cargo" build --locked --profile dist --bin psywave
 BIN=target/ubuntu/dist/psywave
 
+propre() {
+  if grep -aqF -e "$HOME/" -e "$(realpath "$HOME")/" "$1"; then
+    echo "Chemins personnels dans $1 : paquet refusé." >&2
+    exit 1
+  fi
+}
+propre "$BIN"
+
 D=$TMP/PsyWave-$V-linux-x86_64; mkdir -p "$D"
 cp "$BIN" packaging/linux/{psywave.desktop,psywave-256.png,installer.sh} packaging/LISEZMOI.txt LICENSE "$TMP/LICENCES-TIERCES.txt" "$D"
 tar -C "$TMP" --owner=0 --group=0 -czf "$OUT/PsyWave-$V-linux-x86_64.tar.gz" "$(basename "$D")"
@@ -38,7 +46,10 @@ TOOL=target/appimagetool
 ARCH=x86_64 $TOOL --appimage-extract-and-run --no-appstream "$A" "$OUT/PsyWave-$V-x86_64.AppImage"
 
 # Windows : bibliothèques de base intégrées à l'exe, rien à installer.
+# CL : options ajoutées au compilateur C (clang-cl), pour y retirer aussi les chemins.
+export CL="/clang:-ffile-prefix-map=$HOME=/build /clang:-ffile-prefix-map=$(realpath "$HOME")=/build"
 RUSTFLAGS="-C target-feature=+crt-static -A linker-messages $REMAP" cargo xwin build --locked --profile dist --bin psywave --target x86_64-pc-windows-msvc
+propre target/x86_64-pc-windows-msvc/dist/psywave.exe
 W=$TMP/PsyWave-$V-windows-x64; mkdir -p "$W"
 cp target/x86_64-pc-windows-msvc/dist/psywave.exe "$W/PsyWave.exe"
 crlf() { sed 's/\r$//; s/$/\r/' "$1" > "$W/$2"; }
