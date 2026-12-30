@@ -9,20 +9,71 @@ fn solid(p: vec3f) -> f32 {
     return max(rxy - 0.92784, abs(rxy * p.z) / max(length(p), 1e-6));
 }
 
+// Vol libre : parois vues de la caméra, en unités de vue. Au-delà, un miroir, ou un saut
+// rangé dans la longueur de la normale.
+fn enter(x: vec3f) -> vec3f {
+    var q = x;
+    for (var i = 20; i < 20 + i32(L.p[19].z); i++) {
+        let w = L.p[i];
+        let l = select(1.0, length(w.xyz), dot(w.xyz, w.xyz) > 4.0);
+        let d = dot(q, w.xyz) / l + w.w;
+        if (d < 0.0) { q -= w.xyz / l * select(2.0 * d, 10.0 - l, l > 4.0); }
+    }
+    return q;
+}
+
 fn de(x0: vec3f) -> f32 {
     let scale = L.p[9].x;
     let cycle = i32(L.p[9].y);
     let size = vec3f(L.p[10].w, L.p[11].w, L.p[12].w);
     var x = x0;
-    var p = L.p[16].xyz + x;
+    let free = L.p[9].z > 0.5;
+    var at = 16;
+    if (free) {
+        let q = enter(x / L.p[8].w);
+        x = vec3f(dot(L.p[16].xyz, q), dot(L.p[17].xyz, q), dot(L.p[18].xyz, q));
+        at = 20 + i32(L.p[19].z);
+    }
+    var p = L.p[at].xyz + x;
     var s = 1.0;
     var near = true;
     var d = 1e9;
     trap = vec4f(0.0);
     weight = 1e-4;
-    for (var i = 0; i < 40 + i32(L.p[9].z * L.p[9].y); i++) {
-        let stop = L.p[16 + i % cycle].xyz;
-        if (near && dot(x, x) > L.p[16 + i % cycle].w) {
+    for (var i = 0; i < 40 + i32(L.p[9].z) * 40; i++) {
+        if (free && near) {
+            let o = L.p[at + 2 * i].xyz;
+            if (dot(x, x) > 9e-4 || i + 1 >= i32(L.p[19].w)) {
+                near = false;
+                p = o + x;
+            } else {
+                // Écart à la caméra suivi exactement, même quand un repli les sépare.
+                let g = L.p[at + 2 * i + 1];
+                let side = select(vec3f(-1.0), vec3f(1.0), o >= vec3f(0.0));
+                let beyond = side * x > g.xyz;
+                let out = g.xyz < vec3f(0.0);
+                let same = select(x, -x, out);
+                let other = select(2.0 * side * g.xyz - x, x - 2.0 * side * g.xyz, out);
+                x = select(same, other, beyond != out);
+                let base = select(o, 2.0 * size * side - o, out);
+                p = base + x;
+                d = min(d, solid(p) / s);
+                tint(p, s);
+                let b2 = dot(base, base);
+                let along = 2.0 * dot(base, x) + dot(x, x);
+                let r2 = max(b2 + along, 1e-9);
+                let mine = BUBBLES || g.w + along < 0.0;
+                let camera = BUBBLES || g.w < 0.0;
+                if (mine && camera) { x = (x * b2 - base * along) * (scale / (r2 * b2)); }
+                else if (camera) { x += base * (g.w / b2); }
+                else if (mine) { x -= p * ((g.w + along) / r2); }
+                if (mine) { s *= scale / r2; }
+                if (s > fine) { break; }
+                continue;
+            }
+        }
+        let stop = L.p[16 + i % max(cycle, 1)].xyz;
+        if (near && dot(x, x) > L.p[16 + i % max(cycle, 1)].w) {
             near = false;
             p = stop + x;
         }

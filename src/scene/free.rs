@@ -83,6 +83,7 @@ fn turn(s: &Shape, p: &mut D3, frame: &mut [D3; 3], n: usize) -> (f64, f64) {
                 room = room.min((p[i].abs() - size).abs());
                 if p[i].abs() > size {
                     p[i] = 2.0 * size * p[i].signum() - p[i];
+                    frame.iter_mut().for_each(|c| c[i] = -c[i]);
                 }
             }
         }
@@ -92,6 +93,8 @@ fn turn(s: &Shape, p: &mut D3, frame: &mut [D3; 3], n: usize) -> (f64, f64) {
             room = room.min((r2.sqrt() - k.sqrt()).abs());
         }
         if s.fold == Fold::Bubbles || r2 < k {
+            let axis = p.map(|v| v / r2.sqrt());
+            *frame = frame.map(|c| plus(c, axis, -2.0 * dd(c, axis)));
             *p = p.map(|v| v * k / r2);
             return (k / r2, room);
         }
@@ -144,7 +147,7 @@ fn grain(s: &Shape, c: D3) -> f64 {
         if !tree {
             k *= turn(s, &mut p, &mut frame, n).0;
         }
-        if tree && dd(p, p) > 400.0 || k > 1e12 {
+        if tree && dd(p, p) > 400.0 || k > 1e15 {
             break;
         }
     }
@@ -153,7 +156,7 @@ fn grain(s: &Shape, c: D3) -> f64 {
         Fold::Bubbles => 0.7 * f64::from(s.offset[0]),
         _ => 0.2,
     };
-    (size / best.1).max(1e-11)
+    (size / best.1).max(FLOOR)
 }
 /// Volume plein d'un tour des formes à inversion, au point replié.
 fn solid(s: &Shape, p: D3, n: usize) -> f64 {
@@ -203,77 +206,401 @@ pub fn distance(s: &Shape, c: D3, unit: f64) -> f64 {
     if tree { 0.8 * d } else { (dd(p, p).sqrt() - 1.0) / k }
 }
 const DEEP: usize = 90;
+/// Plus petite échelle avant de changer d'origine : le 64 bits garde ainsi de la marge.
+const FLOOR: f64 = 1e-13;
 
-/// Lignes de paramètres décrivant la trajectoire de la caméra.
-pub const TRACK: usize = 48;
-const LEVELS: usize = TRACK / 4;
+/// Lignes de paramètres décrivant la trajectoire de la caméra : une matrice (3), les
+/// compteurs, les parois, puis les étapes.
+pub const TRACK: usize = 112;
+const HEAD: usize = 4;
 
-/// Trajectoire de la caméra à travers les replis, telle que la lisent `kifs.wgsl` et
-/// `inversion.wgsl`. Renvoie le nombre de paliers.
-fn track(s: &Shape, c: D3, unit: f64, out: &mut [[f32; 4]]) -> usize {
-    let (mut p, mut k, mut frame) = (c, 1.0f64, [X, Y, Z]);
-    if s.fold.inversive() || s.fold == Fold::Tree {
-        // Un repère par tour, avec le carré de sa marge.
-        for n in 0..TRACK {
-            let [x, y, z] = thin(p);
-            let (grow, room) = turn(s, &mut p, &mut frame, n);
-            let last = n == TRACK - 1 || k * unit > 0.05;
-            let near = if last { -1.0 } else { (0.98 * room).min(0.03).powi(2) };
-            out[n] = [x, y, z, near as f32];
-            if last {
-                return n + 1;
-            }
-            k *= grow;
-        }
-        return TRACK;
+/// Plan où l'espace se replie : au-delà, on voit un miroir (ou, si `jump` n'est pas nul,
+/// un autre endroit, décalé d'autant).
+#[derive(Clone, Copy, Debug)]
+struct Wall {
+    n: D3,
+    c: f64,
+    jump: f64,
+}
+impl Wall {
+    fn pass(&self, q: D3) -> D3 {
+        let d = dd(q, self.n) + self.c;
+        if d >= 0.0 { q } else { plus(q, self.n, if self.jump == 0.0 { -2.0 * d } else { -self.jump }) }
     }
-    // Replis en miroirs : plusieurs tours se résument à une rotation et un agrandissement,
-    // valables jusqu'au premier pli.
-    let mut all = vec![(p, k, frame, f64::MAX)];
-    let mut margin = f64::MAX;
-    while k * unit < 0.05 && all.len() < DEEP {
-        let (grow, room) = turn(s, &mut p, &mut frame, all.len() - 1);
-        margin = margin.min(0.98 * room / k);
-        k *= grow;
-        all.push((p, k, frame, margin));
-    }
-    // Du plus profond au plus large : chacun prend le relais avant que le 32 bits manque.
-    let mut at = all.len() - 1;
-    for l in 0..LEVELS {
-        let (p, k, m, margin) = all[at];
-        for i in 0..3 {
-            let row = [m[0][i] * k, m[1][i] * k, m[2][i] * k, p[i]];
-            out[4 * l + i] = row.map(|v| v as f32);
-        }
-        let reach = if at == 0 { 1e30 } else { (margin * margin) as f32 };
-        out[4 * l + 3] = [reach, k as f32, at as f32, 0.0];
-        if at == 0 {
-            return l + 1;
-        }
-        at = if l == LEVELS - 2 { 0 } else { (0..at).find(|&j| all[j].1 * margin > 2e-3).unwrap_or(at - 1) };
-    }
-    LEVELS
 }
 
-#[derive(Clone, Copy)]
+/// Une forme, vue depuis une de ses copies : `walls` garde les replis des copies plus
+/// grandes dont on est parti, tant qu'ils sont visibles.
+#[derive(Clone)]
+pub struct World {
+    pub shape: Shape,
+    walls: Vec<Wall>,
+}
+
+/// Points répartis autour de la caméra, en unités de vue : une paroi qui n'en déplace
+/// aucun ne se voit pas.
+fn witnesses(reach: f64) -> Vec<D3> {
+    (0..360)
+        .map(|i| {
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / 360.0;
+            let (a, q) = (i as f64 * 2.399_963, (1.0 - z * z).sqrt());
+            let r = reach * [1.0, 0.45, 0.2, 0.08, 0.03][i % 5];
+            [r * q * a.cos(), r * q * a.sin(), r * z]
+        })
+        .collect()
+}
+
+/// Descente de la caméra dans la forme.
+struct Walk {
+    p: D3,
+    k: f64,
+    frame: [D3; 3],
+    /// Parois vues de la caméra, distances en unités de vue.
+    walls: Vec<Wall>,
+    seen: Vec<D3>,
+    unit: f64,
+}
+impl Walk {
+    fn new(w: &World, at: D3, unit: f64, reach: f64) -> Self {
+        let mut s = Self { p: at, k: 1.0, frame: [X, Y, Z], walls: vec![], seen: witnesses(reach), unit };
+        for w in &w.walls {
+            let d = dd(s.p, w.n) + w.c;
+            if w.jump == 0.0 {
+                s.fold(w.n, d);
+            } else {
+                s.cross(w.n, d, w.jump);
+            }
+        }
+        s
+    }
+    /// Miroir de normale `m` ; la caméra en est à `d`.
+    fn fold(&mut self, m: D3, d: f64) {
+        if d < 0.0 {
+            self.p = plus(self.p, m, -2.0 * d);
+            self.frame = self.frame.map(|c| plus(c, m, -2.0 * dd(c, m)));
+        }
+        self.note(m, d.abs(), 0.0);
+    }
+    fn cross(&mut self, m: D3, d: f64, jump: f64) {
+        if d < 0.0 {
+            self.p = plus(self.p, m, -jump);
+        }
+        self.note(m.map(|v| v * d.signum()), d.abs(), jump);
+    }
+    fn note(&mut self, m: D3, d: f64, jump: f64) {
+        let k = self.k * self.unit;
+        let w = Wall { n: self.frame.map(|c| dd(c, m)), c: d / k, jump: jump / k };
+        if self.seen.iter().any(|q| dd(*q, w.n) + w.c < 0.0) {
+            self.seen.iter_mut().for_each(|q| *q = w.pass(*q));
+            self.walls.push(w);
+        }
+    }
+    /// Un tour des formes à miroirs.
+    fn turn(&mut self, s: &Shape, n: usize) {
+        for &m in mirrors(s.fold, n) {
+            self.fold(m, dd(self.p, m));
+        }
+        let (k, shift) = (f64::from(s.scale), wide(s.shift));
+        let rows = s.rot.map(wide);
+        self.p = rows.map(|r| dd(r, self.p) * k);
+        self.frame = self.frame.map(|c| rows.map(|r| dd(r, c)));
+        self.k *= k;
+        let half = 0.5 * shift[2];
+        match s.fold {
+            // Le tour suivant commence par un miroir en z : ce saut en est un aussi.
+            Fold::Sponge => {
+                self.note([0.0, 0.0, (self.p[2] - half).signum()], (self.p[2] - half).abs(), 0.0);
+                self.p[2] -= if self.p[2] < half { 0.0 } else { shift[2] };
+            }
+            Fold::Hybrid if n % 2 == 0 => {
+                self.note([0.0, 0.0, (self.p[2] - half).signum()], (self.p[2] - half).abs(), -shift[2]);
+                self.p[2] -= if self.p[2] < half { 0.0 } else { shift[2] };
+            }
+            _ => self.p[2] -= shift[2],
+        }
+        self.p[0] -= shift[0];
+        self.p[1] -= shift[1];
+    }
+}
+
+/// Changement d'origine : nouvelle position, agrandissement et rotation.
+pub struct Move {
+    at: D3,
+    k: f64,
+    frame: [D3; 3],
+}
+impl Move {
+    fn turn(&self, v: D3) -> D3 {
+        [0, 1, 2].map(|i| self.frame[0][i] * v[0] + self.frame[1][i] * v[1] + self.frame[2][i] * v[2])
+    }
+}
+
+impl World {
+    pub fn new(shape: Shape) -> Self {
+        Self { shape, walls: vec![] }
+    }
+    fn inside(&self, q: D3) -> D3 {
+        self.walls.iter().fold(q, |q, w| w.pass(q))
+    }
+
+    /// Remplace l'origine par la copie plus petite où se trouve la caméra. `None` s'il
+    /// faut attendre un meilleur endroit ; `must` : l'accepter même un peu visible.
+    fn reroot(&mut self, at: D3, unit: f64, must: bool) -> Option<Move> {
+        let s = self.shape;
+        let curved = s.fold.inversive();
+        // Les inversions courbent l'espace : la copie doit rester grande devant la vue.
+        let goal = if curved { 1e-4 } else { 1e-2 };
+        let mut w = Walk::new(self, at, unit, 60.0);
+        let mut best = None;
+        for n in 0..DEEP {
+            if w.k * unit > goal {
+                break;
+            }
+            // Ce que ce tour laisse derrière lui ne doit pas se voir.
+            let mut hidden = true;
+            if curved || s.fold == Fold::Tree {
+                let d = if curved { solid(&s, w.p, n) } else { trunk(&s, w.p) };
+                hidden = d / w.k > if must { 2.0 } else { 14.0 } * unit;
+            }
+            if curved {
+                let (grow, room) = turn(&s, &mut w.p, &mut w.frame, n);
+                hidden &= must || room / w.k > 14.0 * unit;
+                w.k *= grow;
+            } else {
+                w.turn(&s, n);
+                hidden &= must || w.walls.iter().all(|w| w.jump == 0.0 || w.c > 14.0);
+            }
+            if !hidden {
+                break;
+            }
+            if w.k > 30.0 && (s.fold != Fold::Hybrid || n % 2 == 1) {
+                best = Some((w.p, w.k, w.frame, w.walls.clone()));
+            }
+        }
+        let (mut p, k, mut frame, walls) = best?;
+        // Vue en miroir : la forme est symétrique, on passe de l'autre côté.
+        let [a, b, c] = frame;
+        if a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) < 0.0 {
+            let m = mirrors(s.fold, 0).first().copied().unwrap_or(X);
+            p = plus(p, m, -2.0 * dd(p, m));
+            frame = frame.map(|c| plus(c, m, -2.0 * dd(c, m)));
+        }
+        let mv = Move { at: p, k, frame };
+        self.walls = walls
+            .iter()
+            .map(|w| {
+                let n = mv.turn(w.n);
+                let l = dd(n, n).sqrt();
+                let n = n.map(|v| v / l);
+                Wall { n, c: w.c * unit * k - dd(n, p), jump: w.jump * unit * k }
+            })
+            .collect();
+        Some(mv)
+    }
+
+    /// Ce que la carte graphique doit savoir du voisinage de la caméra.
+    fn track(&self, at: D3, unit: f64, out: &mut [[f32; 4]]) {
+        let s = &self.shape;
+        let mut w = Walk::new(self, at, unit, 12.0);
+        let mut n = 0;
+        let steps = s.fold.inversive() || s.fold == Fold::Tree;
+        if !steps {
+            // Miroirs : tous les tours plus grands que la vue se résument aux parois visibles.
+            while w.k * unit < 0.06 && n < DEEP && w.walls.len() < 60 {
+                w.turn(s, n);
+                n += 1;
+            }
+        }
+        for i in 0..3 {
+            let f = w.k * unit;
+            out[i] = [w.frame[0][i] * f, w.frame[1][i] * f, w.frame[2][i] * f, w.p[i]].map(|v| v as f32);
+        }
+        let mut at = HEAD;
+        for w in w.walls.iter().take(TRACK - HEAD) {
+            // Un saut est rangé dans la longueur de la normale.
+            let l = if w.jump == 0.0 { 1.0 } else { 10.0 + w.jump.abs() };
+            out[at] = [w.n[0] * l, w.n[1] * l, w.n[2] * l, w.c].map(|v| v as f32);
+            at += 1;
+        }
+        let walls = at - HEAD;
+        let mut levels = 0;
+        if steps {
+            let (mut p, mut k) = (w.p, w.k);
+            let row = if s.fold.inversive() { 2 } else { 1 };
+            while at + row <= TRACK {
+                if s.fold == Fold::Bubbles {
+                    p = p.map(|v| v - 2.0 * (0.5 * v + 0.5).floor());
+                }
+                let [x, y, z] = thin(p);
+                out[at] = [x, y, z, 0.0];
+                if row == 2 {
+                    // Distances exactes aux replis : par différence, le 32 bits les perdrait.
+                    let size = if s.fold == Fold::Bubbles { [1.0; 3] } else { wide(s.offset) };
+                    let gap = [0, 1, 2].map(|i| size[i] - p[i].abs());
+                    let base = [0, 1, 2].map(|i| if gap[i] < 0.0 { size[i] + gap[i] } else { p[i] });
+                    out[at + 1] = [gap[0], gap[1], gap[2], dd(base, base) - f64::from(s.scale)].map(|v| v as f32);
+                }
+                at += row;
+                levels += 1;
+                if k * unit > 0.05 {
+                    break;
+                }
+                k *= turn(s, &mut p, &mut w.frame, levels - 1).0;
+            }
+        }
+        out[3] = [w.k as f32, n as f32, walls as f32, levels as f32];
+    }
+}
+
+// Volumes à une seule échelle, en 64 bits.
+
+fn julia_turn(q: [f64; 4], c: [f32; 4]) -> [f64; 4] {
+    let w = 2.0 * q[0];
+    [q[0] * q[0] - q[1] * q[1] - q[2] * q[2] - q[3] * q[3], w * q[1], w * q[2], w * q[3]]
+        .iter()
+        .zip(c)
+        .map(|(a, b)| a + f64::from(b))
+        .collect::<Vec<_>>()
+        .try_into()
+        .unwrap()
+}
+fn box_fold(z: D3) -> D3 {
+    z.map(|v| v.clamp(-1.0, 1.0) * 2.0 - v)
+}
+/// Un tour du Mandelbulb autour de `p`.
+fn bulb_turn(z: D3, p: D3, power: f64, twist: f64) -> D3 {
+    let r = dd(z, z).sqrt();
+    let theta = (z[2] / r.max(1e-300)).clamp(-1.0, 1.0).acos() * power + twist;
+    let phi = z[1].atan2(z[0]) * power + twist;
+    let zr = r.powf(power);
+    [theta.sin() * phi.cos() * zr + p[0], theta.sin() * phi.sin() * zr + p[1], theta.cos() * zr + p[2]]
+}
+/// Tours nécessaires pour que le relief suive l'échelle de la vue.
+fn rounds(s: orbit::Shape, unit: f64) -> usize {
+    let deep = -unit.min(1.0).ln();
+    match s {
+        orbit::Shape::Bulb => 8 + (0.75 * deep) as usize,
+        orbit::Shape::Box => 11 + (2.0 * deep) as usize,
+        orbit::Shape::Julia => 11 + (2.2 * deep) as usize,
+    }
+}
+fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
+    let n = rounds(s, unit);
+    let (a64, b64) = (f64::from(a), f64::from(b));
+    match s {
+        orbit::Shape::Bulb => {
+            let (mut z, mut dr, mut r) = (c, 1.0f64, 0.0f64);
+            for _ in 0..n {
+                r = dd(z, z).sqrt();
+                if r > 2.0 {
+                    break;
+                }
+                dr = r.powf(a64 - 1.0) * a64 * dr + 1.0;
+                z = bulb_turn(z, c, a64, b64);
+            }
+            0.5 * r.max(1e-9).ln() * r / dr
+        }
+        orbit::Shape::Box => {
+            let size = f64::from(orbit::BOX_SIZE);
+            let q = c.map(|v| v * size);
+            let (mut z, mut dr) = (q, 1.0f64);
+            for _ in 0..n {
+                z = box_fold(z);
+                let k = 1.0 / dd(z, z).clamp(b64, 1.0);
+                z = plus(q, z, k * a64);
+                dr = dr * k * a64.abs() + 1.0;
+                if dd(z, z) > 1e4 {
+                    break;
+                }
+            }
+            0.8 * (dd(z, z).sqrt() - (a64.abs() - 1.0)) / dr / size
+        }
+        orbit::Shape::Julia => {
+            let k = orbit::julia_constant(a, b);
+            let mut q = [c[0], c[1], c[2], 0.0];
+            let len2 = |q: [f64; 4]| q.iter().map(|v| v * v).sum::<f64>();
+            let (mut d2, mut r2) = (1.0f64, len2(q));
+            for _ in 0..n {
+                d2 *= 4.0 * r2;
+                q = julia_turn(q, k);
+                r2 = len2(q);
+                if r2 > 64.0 {
+                    break;
+                }
+            }
+            0.25 * r2.max(1e-9).ln() * (r2 / d2.max(1e-300)).sqrt()
+        }
+    }
+}
+/// Étapes de la caméra dans un volume à une seule échelle (voir `bulb`, `box`, `julia.wgsl`).
+fn orbit_track(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64, out: &mut [[f32; 4]]) {
+    let n = rounds(s, unit);
+    let (a64, b64) = (f64::from(a), f64::from(b));
+    let (mut at, mut levels) = (HEAD, 0);
+    let row3 = |v: D3, w: f64| [v[0], v[1], v[2], w].map(|v| v as f32);
+    match s {
+        orbit::Shape::Julia => {
+            let mut q = [c[0], c[1], c[2], 0.0];
+            while levels < n && at < TRACK && q.iter().map(|v| v * v).sum::<f64>() < 64.0 {
+                out[at] = q.map(|v| v as f32);
+                (at, levels) = (at + 1, levels + 1);
+                q = julia_turn(q, orbit::julia_constant(a, b));
+            }
+        }
+        orbit::Shape::Box => {
+            let q = c.map(|v| v * f64::from(orbit::BOX_SIZE));
+            let mut z = q;
+            while levels < n && at + 2 <= TRACK && dd(z, z) < 1e4 {
+                let f = box_fold(z);
+                let r2 = dd(f, f);
+                out[at] = row3(z, r2 - 1.0);
+                out[at + 1] = row3(z.map(|v| 1.0 - v.abs()), r2 - b64);
+                (at, levels) = (at + 2, levels + 1);
+                z = plus(q, f, a64 / r2.clamp(b64, 1.0));
+            }
+        }
+        orbit::Shape::Bulb => {
+            let mut z = c;
+            while levels < n && at + 4 <= TRACK && dd(z, z) < 4.0 {
+                // Dérivée de tout le tour, par différences : l'écart y est minuscule.
+                let h = 1e-6;
+                let slope = [X, Y, Z].map(|e| {
+                    let (u, v) = (bulb_turn(plus(z, e, h), c, a64, b64), bulb_turn(plus(z, e, -h), c, a64, b64));
+                    [0, 1, 2].map(|i| (u[i] - v[i]) / (2.0 * h))
+                });
+                // Près de l'axe ou de la coupure des angles, la dérivée ne vaut plus rien.
+                let edge = z[0].hypot(z[1]).min(if z[0] < 0.0 { z[1].abs() } else { 1.0 });
+                out[at] = row3(z, (0.02 * edge).min(3e-4).powi(2));
+                for i in 0..3 {
+                    out[at + 1 + i] = row3([slope[0][i], slope[1][i], slope[2][i]], 0.0);
+                }
+                (at, levels) = (at + 4, levels + 1);
+                z = bulb_turn(z, c, a64, b64);
+            }
+        }
+    }
+    out[3] = [n as f32, 0.0, 0.0, levels as f32];
+}
+
+#[derive(Clone)]
 pub enum Body {
-    Fold(Shape),
+    Fold(World),
     /// Forme, puissance, torsion.
     Orbit(orbit::Shape, f32, f32),
 }
 impl Body {
     pub fn distance(&self, c: D3, unit: f64) -> f64 {
         match self {
-            Body::Fold(s) => distance(s, c, unit),
-            Body::Orbit(s, a, b) => f64::from(s.distance(thin(c), *a, *b, 9)),
+            Body::Fold(w) => distance(&w.shape, w.inside(c), unit),
+            Body::Orbit(s, a, b) => orbit_distance(*s, c, *a, *b, unit),
         }
     }
     /// Plus petite échelle utile en ce point.
     fn floor(&self, c: D3) -> f64 {
         match self {
-            Body::Fold(s) if s.fold == Fold::Tree || s.fold.inversive() => grain(s, c),
-            Body::Fold(_) => 1e-11,
-            Body::Orbit(..) => 0.012,
+            Body::Fold(w) if w.shape.fold == Fold::Tree || w.shape.fold.inversive() => grain(&w.shape, w.inside(c)),
+            Body::Fold(_) => FLOOR,
+            Body::Orbit(..) => 2e-12,
         }
     }
 }
@@ -298,6 +625,10 @@ pub struct Fly {
     facing: f32,
     /// Secondes passées à ne voir que du vide.
     pub lost: f32,
+    /// Agrandissement laissé derrière soi par les changements d'origine (logarithme).
+    pub gone: f64,
+    /// Échelle en dessous de laquelle retenter un changement d'origine.
+    next: f64,
 }
 const RAYS: usize = 15;
 
@@ -317,8 +648,10 @@ impl Fly {
             ray: 0,
             facing: 0.0,
             lost: 0.0,
+            gone: 0.0,
+            next: 1.0,
         };
-        f.clearance = f.body.distance(at, unit).max(1e-12);
+        f.clearance = f.body.distance(at, unit).max(1e-14);
         f
     }
 
@@ -355,7 +688,7 @@ impl Fly {
         if self.facing > 0.0 {
             // On tourne vers le cœur de la forme, sans à-coup.
             self.facing -= dt;
-            let heart = if matches!(self.body, Body::Fold(s) if s.fold == Fold::Tree) { [0.0, 1.2, 0.0] } else { [0.0; 3] };
+            let heart = if matches!(&self.body, Body::Fold(w) if w.shape.fold == Fold::Tree) { [0.0, 1.2, 0.0] } else { [0.0; 3] };
             let to = norm(thin(plus(heart, self.at, -1.0)));
             let x = dot(to, self.cam.right).atan2(dot(to, self.cam.fwd));
             let y = dot(to, self.cam.up).clamp(-1.0, 1.0).asin();
@@ -388,6 +721,35 @@ impl Fly {
         let want = seen.clamp(2.0 * self.clearance, 30.0 * self.clearance).clamp(floor, 2.5);
         let ease = 1.0 - (-f64::from(dt) / 0.5).exp();
         self.unit *= ((want / self.unit).ln() * ease).exp();
+        self.reroot();
+    }
+
+    /// Très profond : l'origine passe sur une copie plus petite, sans que l'image change.
+    fn reroot(&mut self) {
+        let Body::Fold(w) = &mut self.body else { return };
+        let from = if w.shape.fold.inversive() { 1e-8 } else { 1e-4 };
+        if self.unit > from {
+            self.next = from;
+        }
+        if self.unit > self.next {
+            return;
+        }
+        self.next = 0.8 * self.unit;
+        let Some(m) = w.reroot(self.at, self.unit, self.unit < 100.0 * FLOOR) else { return };
+        let turn = |c: Camera| Camera {
+            pos: c.pos,
+            right: thin(m.turn(wide(c.right))),
+            up: thin(m.turn(wide(c.up))),
+            fwd: thin(m.turn(wide(c.fwd))),
+        };
+        let back = m.turn(plus(self.old.0, self.at, -1.0));
+        self.old = (plus(m.at, back, m.k), turn(self.old.1));
+        (self.at, self.cam) = (m.at, turn(self.cam));
+        self.unit *= m.k;
+        self.clearance *= m.k;
+        self.depths = self.depths.map(|d| d + m.k.ln());
+        self.gone += m.k.ln();
+        self.next = from;
     }
 
     /// Avance sans jamais entrer dans la matière ; contre elle, on glisse le long.
@@ -426,24 +788,24 @@ impl Fly {
         let e = |a: V3, w: f32| [a[0], a[1], a[2], w];
         let (o, c) = (&self.old.1, &self.cam);
         let fold = matches!(self.body, Body::Fold(_));
-        // Volumes à échelle unique : positions depuis leur centre. Sinon, depuis la caméra.
-        let zero = if fold { self.at } else { [0.0; 3] };
-        p[0] = e(thin(plus(self.at, zero, -1.0)), 0.0);
+        // Positions comptées depuis la caméra : le 32 bits garde tous ses chiffres.
+        p[0] = [0.0; 4];
         p[1] = e(c.right, fov);
         p[2] = e(c.up, 0.0);
         p[3] = e(c.fwd, fold as u8 as f32);
-        p[4] = e(thin(plus(self.old.0, zero, -1.0)), 0.0);
+        p[4] = e(thin(plus(self.old.0, self.at, -1.0)), 0.0);
         (p[5], p[6], p[7]) = (e(o.right, 0.0), e(o.up, 0.0), e(o.fwd, 0.0));
+        p[8] = e(thin(self.at), self.unit as f32);
+        let track = super::STOPS;
         match &self.body {
-            Body::Fold(s) => {
-                p[8] = e(thin(self.at), self.unit as f32);
-                super::shape_rows(s, p);
-                let n = track(s, self.at, self.unit, &mut p[super::STOPS..]);
-                p[9] = [s.scale, n as f32, 1.0, 0.0];
+            Body::Fold(w) => {
+                super::shape_rows(&w.shape, p);
+                w.track(self.at, self.unit, &mut p[track..]);
+                p[9] = [w.shape.scale, 0.0, 1.0, 0.0];
             }
             Body::Orbit(s, a, b) => {
-                p[8] = [0.0, 0.0, 0.0, 1.0];
-                p[9] = [*a, *b, 0.0, 1.0];
+                orbit_track(*s, self.at, *a, *b, self.unit, &mut p[track..]);
+                p[9] = [*a, *b, 1.0, 0.0];
                 if *s == orbit::Shape::Julia {
                     p[10] = orbit::julia_constant(*a, *b);
                 }
@@ -700,4 +1062,65 @@ fn zoom_2d_sans_fond() {
             assert!(m.lost < 3.0, "{which} : vue vide à 1e{:.0}", m.log_radius / 2.302585);
         }
     }
+}
+
+/// Vol 3D sans fond : le changement d'origine ne doit pas se voir, et l'on descend bien
+/// plus bas que le 64 bits.
+#[test]
+fn vol_3d_sans_fond() {
+    use super::{Rng, infinite::Dive, trips::TRIPS};
+    let mut bad = 0;
+    for fold in Fold::ALL {
+        let mut line = String::new();
+        for seed in 0..4 {
+            let trip = *TRIPS.iter().filter(|t| t.fold == fold).nth(seed).unwrap();
+            let d = Dive::new(trip, &mut Rng::new(seed as u64 + 1)).unwrap();
+            let at = plus(wide(d.anchor.center), wide(d.cam.pos), 1.0);
+            let mut f = Fly::new(Body::Fold(World::new(d.shape)), at, d.cam, f64::from(d.r));
+            let mut rng = Rng::new(seed as u64 + 9);
+            let (mut moves, mut worst, mut stuck) = (0, 0.0f64, 0);
+            for i in 0..60 * 150 {
+                let mut hand = Hand { go: [0.0, 0.0, 1.0], speed: 2.5, ..Default::default() };
+                if i % 200 < 40 {
+                    hand.turn = [(i / 200 % 3) as f32 - 1.0, 0.6 * rng.unit() - 0.3];
+                }
+                let (body, eye, cam, unit, gone) = (f.body.clone(), f.at, f.cam, f.unit, f.gone);
+                f.update(1.0 / 60.0, &hand);
+                stuck += (f.unit < 3.0 * FLOOR) as u32;
+                assert!(f.clearance > 0.0 && f.unit.is_finite(), "{fold:?}");
+                if f.gone == gone {
+                    continue;
+                }
+                moves += 1;
+                // Mêmes rayons avant et après : même profondeur, à l'avancée d'une image près.
+                let grow = (f.gone - gone).exp();
+                for k in 0..40 {
+                    let (u, v) = ((k % 8) as f32 * 0.3 - 1.05, (k / 8) as f32 * 0.3 - 0.6);
+                    let march = |b: &Body, at: D3, c: &Camera, unit: f64| {
+                        let d = wide(norm(add(c.fwd, add(mul(c.right, u), mul(c.up, v)))));
+                        let mut t = 0.0;
+                        for _ in 0..200 {
+                            let e = b.distance(plus(at, d, t), unit);
+                            t += e;
+                            if e < 1e-3 * t || t > 6.0 * unit {
+                                break;
+                            }
+                        }
+                        (t / unit).min(6.0)
+                    };
+                    let old = f.old;
+                    let a = march(&body, eye, &cam, unit);
+                    let b = march(&f.body, old.0, &old.1, unit * grow);
+                    if a < 5.0 || b < 5.0 {
+                        worst += f64::from((a / b).ln().abs() > 0.03) / 40.0;
+                    }
+                }
+            }
+            let depth = (f.unit.ln() - f.gone) / std::f64::consts::LN_10;
+            line += &format!(" | 1e{depth:.0}, {moves} changements, rayons changés {:.1} %, bloqué {stuck}", 100.0 * worst / f64::from(moves.max(1)));
+            bad += (worst / f64::from(moves.max(1)) > 0.05 || stuck > 0) as u32;
+        }
+        println!("{fold:?}{line}");
+    }
+    assert!(bad == 0, "{bad} vols à revoir");
 }

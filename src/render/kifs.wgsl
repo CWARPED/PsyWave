@@ -45,6 +45,19 @@ fn blend(a: f32, b: f32, k: f32) -> f32 {
     return min(a, b) - h * h * k * 0.25;
 }
 
+// Vol libre : parois vues de la caméra, en unités de vue. Au-delà, un miroir, ou un saut
+// rangé dans la longueur de la normale.
+fn enter(x: vec3f) -> vec3f {
+    var q = x;
+    for (var i = 20; i < 20 + i32(L.p[19].z); i++) {
+        let w = L.p[i];
+        let l = select(1.0, length(w.xyz), dot(w.xyz, w.xyz) > 4.0);
+        let d = dot(q, w.xyz) / l + w.w;
+        if (d < 0.0) { q -= w.xyz / l * select(2.0 * d, 10.0 - l, l > 4.0); }
+    }
+    return q;
+}
+
 fn de(x: vec3f) -> f32 {
     let scale = L.p[9].x;
     let shift = vec3f(L.p[10].w, L.p[11].w, L.p[12].w);
@@ -55,37 +68,43 @@ fn de(x: vec3f) -> f32 {
     var start = 0;
     var near = false;
     var e = x;
+    var steps = 0;
     if (L.p[9].z > 0.5) {
-        // Vol libre : on part du palier le plus profond encore valable à cet endroit.
+        // Vol libre : les tours plus grands que la vue se résument à quelques parois, puis à
+        // une rotation. L'arbre suit ensuite l'écart à la caméra, tour par tour.
+        let q = enter(x / L.p[8].w);
+        e = vec3f(dot(L.p[16].xyz, q), dot(L.p[17].xyz, q), dot(L.p[18].xyz, q));
+        p = vec3f(L.p[16].w, L.p[17].w, L.p[18].w) + e;
+        s = L.p[19].x;
+        start = i32(L.p[19].y);
+        steps = 20 + i32(L.p[19].z);
         near = FOLD == 5;
-        if (near) { p = L.p[16].xyz + x; }
-        let r2 = dot(x, x);
-        for (var l = 16; l < 16 + 4 * i32(L.p[9].y) && !near; l += 4) {
-            if (r2 < L.p[l + 3].x) {
-                p = vec3f(dot(L.p[l].xyz, x) + L.p[l].w, dot(L.p[l + 1].xyz, x) + L.p[l + 1].w, dot(L.p[l + 2].xyz, x) + L.p[l + 2].w);
-                s = L.p[l + 3].y;
-                start = i32(L.p[l + 3].z);
-                break;
-            }
-        }
     }
     var d = 0.0;
     if (FOLD == 5) { d = trunk(p, scale); }
     // Rayon qui contient toutes les branches restantes.
     let crown = 1.0 / (1.0 - 1.0 / scale) + 0.4;
-    for (var i = start; i < start + 40 + i32(L.p[9].z * L.p[9].y); i++) {
-        // Arbre en vol libre : on suit l'écart à la caméra tant que rien ne les sépare.
+    for (var i = start; i < start + 40 + steps; i++) {
         if (FOLD == 5 && near) {
-            let o = L.p[16 + i];
-            near = dot(e, e) < o.w;
-            let m = select(vec3f(-1.0), vec3f(1.0), vec3f(o.x, 1.0, o.z) >= vec3f(0.0)) * e;
-            e = scale * vec3f(dot(L.p[10].xyz, m), dot(L.p[11].xyz, m), dot(L.p[12].xyz, m));
+            // Miroirs en x et z, exacts même tout contre eux.
+            let o = L.p[steps + i].xz;
+            let side = select(vec2f(-1.0), vec2f(1.0), o >= vec2f(0.0));
+            let over = side * e.xz < -abs(o);
+            let m = select(side * e.xz, -side * e.xz - 2.0 * abs(o), over);
+            e = scale * vec3f(dot(L.p[10].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[11].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[12].xyz, vec3f(m.x, e.y, m.y)));
+            near = i + 1 < i32(L.p[19].w);
+            if (near) { p = L.p[steps + i + 1].xyz + e; } else { p = folded(p, i); p = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p)) - shift; }
+            s *= scale;
+            tint(p, s);
+            d = blend(d, trunk(p, scale) / s, 0.10 / s);
+            if (!painting && (length(p) - crown) / s > d) { break; }
+            if (dot(p, p) > 400.0 || s > fine) { break; }
+            continue;
         }
         p = folded(p, i);
         let q = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p));
         p = q - shift;
         if ((FOLD == 0 || (FOLD == 6 && (i & 1) == 0)) && q.z < 0.5 * shift.z) { p.z = q.z; }
-        if (FOLD == 5 && near) { p = L.p[17 + i].xyz + e; }
         s *= scale;
         tint(p, s);
         if (FOLD == 5) { d = blend(d, trunk(p, scale) / s, 0.10 / s); }

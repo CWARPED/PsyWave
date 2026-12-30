@@ -7,7 +7,7 @@ struct Layer {
     out_res: vec4f,  // taille finale, inverse
     pal: array<vec4f, 6>,
     glow: vec4f,
-    p: array<vec4f, 64>,
+    p: array<vec4f, 128>,
 };
 @group(0) @binding(0) var<uniform> L: Layer;
 

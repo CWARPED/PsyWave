@@ -49,8 +49,10 @@ const TILE: f32 = 8.0;
     let dive = L.p[3].w > 0.5;
     // Demi-diagonale du bloc, plus le décalage d'un pixel entre deux images.
     let wide = fov * 2.0 * L.res.w * (0.71 * TILE + 1.0);
-    var t = select(max(length(ro) - sqrt(BOUND), 0.0), 0.0, dive);
-    let t_max = select(length(ro) + sqrt(BOUND), 9.0, dive);
+    let free = L.p[9].z > 0.5;
+    let away = length(select(ro, L.p[8].xyz, free));
+    var t = select(max(away - sqrt(BOUND), 0.0) / L.p[8].w, 0.0, dive);
+    let t_max = select((away + sqrt(BOUND)) / L.p[8].w, 9.0, dive || free);
     var halo = 1e4;
     for (var i = 0; i < 120; i++) {
         fine = 6.0 / (wide * max(t, 0.02) * L.p[8].w);
@@ -62,6 +64,17 @@ const TILE: f32 = 8.0;
         if (t > t_max) { break; }
     }
     return vec4f(t * 0.998, halo, 0.0, 1.0);
+}
+
+// Bornes du volume sur un rayon, en unités de vue, et écart au bord de sa sphère.
+fn span(rd: vec3f) -> vec3f {
+    let free = L.p[9].z > 0.5;
+    let ro = select(L.p[0].xyz, L.p[8].xyz, free);
+    let bd = dot(ro, rd);
+    let disc = bd * bd - dot(ro, ro) + BOUND;
+    let half = sqrt(max(disc, 0.0));
+    let end = (-bd + half) / L.p[8].w;
+    return vec3f(max(-bd - half, 0.0) / L.p[8].w, select(end, min(end, 9.0), free), disc);
 }
 
 struct Ray {
@@ -108,17 +121,15 @@ fn turn_of() -> vec2i {
     let aspect = L.res.x * L.res.w;
     let uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
     let dive = L.p[3].w > 0.5;
-    let ro = L.p[0].xyz;
     let fov = L.p[1].w;
     let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
     let cone = fov * 2.0 * L.res.w; // taille d'un pixel à distance 1
 
     // Sphère englobante : rien à calculer dehors.
-    let bd = dot(ro, rd);
-    let disc = bd * bd - dot(ro, ro) + BOUND;
-    if (!dive && (disc < 0.0 || (-bd + sqrt(max(disc, 0.0))) < 0.0)) { return vec4f(-1.0, 0.0, 0.0, 1e4); }
-    var t = select(max(-bd - sqrt(max(disc, 0.0)), 0.0), 0.0, dive);
-    let t_max = select(-bd + sqrt(max(disc, 0.0)), 9.0, dive);
+    let bounds = span(rd);
+    if (!dive && (bounds.z < 0.0 || bounds.y < 0.0)) { return vec4f(-1.0, 0.0, 0.0, 1e4); }
+    var t = select(bounds.x, 0.0, dive);
+    let t_max = select(bounds.y, 9.0, dive);
 
     let tile = frag.xy / TILE;
     let start = textureLoad(scout, vec2i(tile), 0);
@@ -203,8 +214,7 @@ fn turn_of() -> vec2i {
     let dive = L.p[3].w > 0.5;
     let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
     let sky_dir = select(rd, rd * cam, dive);
-    let bd = dot(r.ro, rd);
-    let disc = bd * bd - dot(r.ro, r.ro) + BOUND;
+    let disc = span(rd).z;
     let far = 40.0;
     let at = vec2i(frag.xy);
     let found = textureLoad(depth, at, 0);

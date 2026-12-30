@@ -271,7 +271,7 @@ impl Level {
     mu.sort_by(f32::total_cmp);
     let q = |p: f32| mu[((mu.len() - 1) as f32 * p) as usize];
     let (lo, hi) = (q(0.02), q(0.88));
-    let max_iter = (q(0.995) * 1.25 + 60.0).min(CAP as f32);
+    let max_iter = (q(0.995) * 1.25 + 60.0).min(DEEP_CAP as f32);
     let mean = (mu.iter().sum::<f32>() + inside * n * max_iter) / n - lo;
     Level { lo, hi, max_iter, inside, busy, flat, mean }
     }

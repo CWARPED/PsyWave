@@ -15,7 +15,7 @@ pub mod trips;
 use crate::analysis::Features;
 use flight::{END_RADIUS, FORMULAS, Plan};
 use folds::Fold;
-use free::{Body, Fly, Hand, Map};
+use free::{Body, Fly, Hand, Map, World};
 use infinite::Dive;
 use orbit::{Orbiter, Pilot, Shape};
 use palette::{PALETTES, Palette};
@@ -454,7 +454,7 @@ impl Director {
         match &self.layer()?.scene {
             Scene::Flight(f) => Some(f.log_radius.exp()),
             Scene::Map(m) => Some(m.log_radius.exp()),
-            Scene::Fly(f) => Some(f.unit),
+            Scene::Fly(f) => Some((f.unit.ln() - f.gone).exp()),
             _ => None,
         }
     }
@@ -558,7 +558,7 @@ impl Director {
             Scene::Dive(d) => {
                 let (c, x) = (wide(d.anchor.center), wide(d.cam.pos));
                 let at = [c[0] + x[0], c[1] + x[1], c[2] + x[2]];
-                Scene::Fly(Box::new(Fly::new(Body::Fold(d.shape), at, d.cam, f64::from(d.r))))
+                Scene::Fly(Box::new(Fly::new(Body::Fold(World::new(d.shape)), at, d.cam, f64::from(d.r))))
             }
             _ => return,
         };
