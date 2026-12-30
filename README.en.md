@@ -57,10 +57,12 @@ This check only contacts GitHub. You can turn it off in the settings, under the 
 
 ## In the browser (experimental)
 
+**[Open PsyWave in your browser](https://cwarped.github.io/PsyWave/)**, nothing to install (page in French). To run it locally:
+
     web/construire.sh --servir          # then http://localhost:8790
 
 Same fractals, using WebGPU or WebGL2. Sound comes from a tab (Chrome or Edge), a microphone or a file: a web page cannot listen directly to all of the PC's audio.
-You need `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.131`.
+You need `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bindgen-cli --version 0.2.131`, and `cargo-about`.
 
 ## Code layout
 

@@ -3,6 +3,8 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>PsyWave</title>
+<meta name="description" content="Des fractales 2D et 3D pilotées par votre musique.">
+<link rel="icon" href="icone.png">
 <style>
   :root { color-scheme: dark; --accent: #4096be; }
   * { box-sizing: border-box; }
@@ -19,6 +21,7 @@
   #accueil p { margin: 0 0 16px; color: #b9bec9; line-height: 1.4; }
   #accueil button { display: block; width: 100%; margin-bottom: 9px; padding: 12px 16px; text-align: left; }
   #accueil small { display: block; color: #a4aab6; font-size: 13px; margin-top: 2px; }
+  #accueil a { color: #8cc8e6; }
   #accueil .note { margin: 8px 0 0; font-size: 13px; }
   #barre { position: fixed; left: 50%; bottom: 22px; transform: translateX(-50%); display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding: 10px; max-width: 96vw; transition: opacity .4s; }
   .calme #barre { opacity: 0; pointer-events: none; }
@@ -54,6 +57,7 @@
   <button data-son="fichier">Fichier audio<small>Ou glissez-le sur la page</small></button>
   <button data-son="rien">Sans musique</button>
   <p class="note">⚠ Épilepsie photosensible : images en mouvement et variations de lumière. Mode doux : touche D.</p>
+  <p class="note"><a href="https://github.com/CWARPED/PsyWave/releases/latest">Appli PC</a> · <a href="https://github.com/CWARPED/PsyWave">Code source (AGPL-3.0)</a> · <a href="licences.txt">Licences</a><br>Le son reste sur votre appareil.</p>
 </main>
 <nav id="barre" class="boite" hidden>
   <button id="b-son">Son</button>

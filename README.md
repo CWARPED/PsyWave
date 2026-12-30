@@ -49,10 +49,12 @@ Cette recherche interroge seulement GitHub. Elle se désactive dans Réglages, o
 
 ## Dans le navigateur (essai)
 
+**[Ouvrir PsyWave dans le navigateur](https://cwarped.github.io/PsyWave/)**, sans rien installer. Pour le lancer en local :
+
     web/construire.sh --servir          # puis http://localhost:8790
 
 Mêmes fractales, avec WebGPU ou WebGL2. Le son vient d'un onglet (Chrome ou Edge), d'un micro ou d'un fichier : une page web ne peut pas écouter directement tout le son du PC.
-Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindgen-cli --version 0.2.131`.
+Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindgen-cli --version 0.2.131`, et `cargo-about`.
 
 ## Organisation
 
