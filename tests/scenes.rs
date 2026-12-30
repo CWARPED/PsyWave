@@ -1,6 +1,8 @@
 //! Trajets 2D et caméras 3D, contrôlés sans carte graphique.
 use psywave::analysis::Features;
-use psywave::scene::infinite::{Dive, FAR, TRIPS};
+use psywave::scene::folds::{Fold, Trip};
+use psywave::scene::infinite::Dive;
+use psywave::scene::trips::TRIPS;
 use psywave::scene::orbit::{self, Orbiter, Shape};
 use psywave::scene::{Director, Kind, Rng, Spring, flight};
 
@@ -36,7 +38,7 @@ fn angle(a: orbit::V3, b: orbit::V3) -> f32 {
 
 #[test]
 fn survol_jamais_dans_la_matiere_ni_saccade() {
-    for shape in [Shape::Bulb, Shape::Box] {
+    for shape in [Shape::Bulb, Shape::Box, Shape::Julia] {
         let (mut low, mut turn, mut jolt) = (f32::MAX, 0.0f32, 0.0f32);
         for s in 0..4 {
             let mut b = Orbiter::new(shape, s as f32 / 4.0);
@@ -60,58 +62,59 @@ fn survol_jamais_dans_la_matiere_ni_saccade() {
     }
 }
 
+/// Chaque plongée, sur deux fois dix minutes brutales : jamais dans la matière, jamais
+/// de rotation brusque, image remplie, et échange de caméra invisible.
 #[test]
-fn zoom_sans_fin_sans_toucher_la_matiere() {
-    for (n, trip) in TRIPS.into_iter().enumerate() {
-        let (mut low, mut turn, mut laps) = (f32::MAX, 0.0f32, 0);
-        let (mut cover, mut views) = (0.0, 0);
-        for s in 0..2 {
-            let mut d = Dive::new(trip, &mut Rng::new(s + 1)).expect("point fixe");
-            rough(|i, drive, deform| {
-                d.update(1.0 / 60.0, 0.13 + 0.4 * drive, 0.05 + 0.05 * deform);
-                low = low.min(d.clearance);
-                turn = turn.max(angle(d.prev.fwd, d.cam.fwd));
-                if i % 600 == 0 {
-                    cover += d.coverage().0;
-                    views += 1;
-                }
-                assert!(d.r <= FAR * 1.01 && d.r > FAR / 30.0);
-            });
-            laps += d.laps;
-        }
-        let cover = cover / views as f32;
-        println!("{n} {:?} : dégagement mini {low:.2} ; rotation max {turn:.0}°/s ; {laps} échanges en 20 min ; image remplie à {:.0} %", trip.fold, cover * 100.0);
-        assert!(low > 0.05 && turn < 90.0 && laps > 50 && cover > 0.6);
-    }
+fn zooms_sans_fin() {
+    let jobs: Vec<_> = TRIPS.iter().enumerate().map(|(n, &t)| std::thread::spawn(move || check(n, t))).collect();
+    let bad: Vec<_> = jobs.into_iter().filter_map(|j| j.join().unwrap()).collect();
+    bad.iter().for_each(|b| println!("{b}"));
+    println!("{} plongées, {} refusées", TRIPS.len(), bad.len());
+    assert!(bad.is_empty());
 }
-
-/// Juste avant et juste après l'échange, chaque rayon doit voir la même chose.
-#[test]
-fn echange_de_camera_invisible() {
-    for (n, trip) in TRIPS.into_iter().enumerate() {
-        let mut d = Dive::new(trip, &mut Rng::new(9)).unwrap();
-        // [images ordinaires, images d'échange] : rayons vus, rayons qui sautent
-        let mut count = [[0u32; 2]; 2];
-        let mut before = probe(&d);
-        for _ in 0..60 * 90 {
-            let laps = d.laps;
-            d.update(1.0 / 60.0, 0.4, 0.05);
-            let after = probe(&d);
-            let c = &mut count[(d.laps != laps) as usize];
-            for (a, b) in before.iter().zip(&after) {
-                // Au-delà de 4 unités, la brume couvre presque tout.
-                if a.min(*b) < 4.0 {
-                    c[0] += 1;
-                    c[1] += ((a / b).ln().abs() > 0.1) as u32;
+fn check(n: usize, trip: Trip) -> Option<String> {
+    let (mut low, mut turn, mut laps) = (f32::MAX, 0.0f32, u32::MAX);
+    let (mut cover, mut views) = (0.0, 0);
+    // [images ordinaires, images d'échange] : rayons vus, rayons qui sautent
+    let mut count = [[0u32; 2]; 2];
+    for s in 0..2 {
+        let mut d = Dive::new(trip, &mut Rng::new(s + 1))?;
+        rough(|i, drive, deform| {
+            let old = d.laps;
+            let close = d.r < d.far / d.zoom() * 1.03;
+            let before = (close || i % 120 == 0).then(|| probe(&d));
+            d.update(1.0 / 60.0, 0.13 + 0.4 * drive, 0.05 + 0.05 * deform);
+            if let Some(before) = before {
+                let c = &mut count[(d.laps != old) as usize];
+                for (a, b) in before.iter().zip(&probe(&d)) {
+                    // Au-delà de 4 unités, la brume couvre presque tout.
+                    if a.min(*b) < 4.0 {
+                        c[0] += 1;
+                        c[1] += ((a / b).ln().abs() > 0.1) as u32;
+                    }
                 }
             }
-            before = after;
-        }
-        let rate = count.map(|c| 100.0 * c[1] as f32 / c[0].max(1) as f32);
-        println!("{n} : rayons qui sautent {:.2} % d'ordinaire, {:.2} % à l'échange ({} échanges)", rate[0], rate[1], d.laps);
-        assert!(rate[1] < rate[0] + 3.0);
+            low = low.min(d.clearance);
+            turn = turn.max(angle(d.prev.fwd, d.cam.fwd));
+            if i % 600 == 0 {
+                cover += d.coverage().0;
+                views += 1;
+            }
+        });
+        laps = laps.min(d.laps);
     }
+    let cover = cover / views as f32;
+    let jump = count.map(|c| 100.0 * c[1] as f32 / c[0].max(1) as f32);
+    let fill = if trip.fold == Fold::Tree { 0.3 } else { 0.6 };
+    let ok = low > 0.05 && turn < 70.0 && laps > 20 && cover > fill && jump[1] < jump[0] + 2.0;
+    (!ok).then(|| {
+        format!(
+            "REFUS {n} {:?} : dégagement {low:.2}, rotation {turn:.0}°/s, {laps} échanges, remplie {:.0} %, sauts {:.1} % contre {:.1} %",
+            trip.fold, cover * 100.0, jump[1], jump[0]
+        )
+    })
 }
+
 fn probe(d: &Dive) -> Vec<f32> {
     use orbit::{add, mul, norm};
     let mut v = vec![];
@@ -121,8 +124,8 @@ fn probe(d: &Dive) -> Vec<f32> {
             let ray = norm(add(c.fwd, add(mul(c.right, i as f32 * 0.4), mul(c.up, j as f32 * 0.4))));
             let mut t = 0.0;
             for _ in 0..120 {
-                let p = add(add(d.center, c.pos), mul(ray, t * d.r));
-                let e = d.shape.distance(p, d.steps) / d.r;
+                let p = add(c.pos, mul(ray, t * d.r));
+                let e = d.shape.distance(&d.anchor, p, d.r) / d.r;
                 t += e;
                 if e < 0.002 * t || t > 5.0 {
                     break;

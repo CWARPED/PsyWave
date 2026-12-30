@@ -2,12 +2,28 @@
 // estimée par `de`. Les longueurs sont comptées en « unités de vue » (p[8].w) : dans un
 // zoom sans fin, l'image est la même à toutes les échelles.
 fn map(q: vec3f) -> f32 {
-    return de(L.p[8].xyz + L.p[0].xyz + q * L.p[8].w) / L.p[8].w;
+    return de(L.p[0].xyz + q * L.p[8].w) / L.p[8].w;
 }
 
+// Couleur des zooms sans fin : seuls comptent les niveaux proches de l'échelle de la vue,
+// avec un poids continu, pour que l'échange de caméra soit invisible.
+fn tint(p: vec3f, s: f32) {
+    if (!painting) { return; }
+    let x = log(s * L.p[8].w);
+    let w = exp(-0.55 * (x - 1.4) * (x - 1.4));
+    let r2 = dot(p, p);
+    trap += w * vec4f(abs(p), r2) / (1.0 + 0.3 * r2);
+    weight += w;
+}
+
+fn safe(v: vec3f) -> vec3f {
+    let l = length(v);
+    if (l > 1e-12) { return v / l; }
+    return -L.p[3].xyz;
+}
 fn normal(p: vec3f, e: f32) -> vec3f {
     let k = vec2f(1.0, -1.0);
-    return normalize(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
+    return safe(k.xyy * map(p + k.xyy * e) + k.yyx * map(p + k.yyx * e)
         + k.yxy * map(p + k.yxy * e) + k.xxx * map(p + k.xxx * e));
 }
 
@@ -61,7 +77,9 @@ fn sky(dir: vec3f) -> vec3f {
 
     let p = rd * t;
     let eps = cone * t;
+    painting = true;
     _ = map(p);
+    painting = false;
     let tr = trap;
     let n = normal(p, eps);
     // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
@@ -85,7 +103,8 @@ fn sky(dir: vec3f) -> vec3f {
         ao += w * max(h - 2.0 * map(p + n * h), 0.0) / h;
         w *= 0.6;
     }
-    ao = clamp(1.0 - 0.55 * ao, 0.0, 1.0) * exp(-steps * 0.006);
+    // Jamais tout à fait noir : le fond des creux garde une lueur.
+    ao = mix(0.22, 1.0, clamp(1.0 - 0.55 * ao, 0.0, 1.0)) * exp(-steps * 0.006);
 
     let tone = L.color.x + select(0.55 * sqrt(tr.w) + 0.35 * tr.x, 0.8 * sqrt(tr.w) + 1.1 * tr.x - 0.9 * tr.y, dive);
     var albedo = palette(tone);

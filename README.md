@@ -2,7 +2,8 @@
 
 Fractales 2D et 3D en mouvement, pilotées par la musique. Rust + wgpu.
 2D : Mandelbrot, Julia, Navire en feu, Tricorne.
-3D : Mandelbulb, Mandelbox, Éponge infinie, Cristal infini (zoom sans fin).
+3D en survol : Mandelbulb, Mandelbox, Julia 3D.
+3D à zoom sans fin : Éponge, Cristal, Octaèdre, Icosaèdre, Dodécaèdre, Flocon, Arbre, Hybride, Bulles, Grottes.
 Son du PC en direct ; seuls le kick et la basse agissent sur l'image.
 
     cargo build --release

@@ -104,7 +104,7 @@ pub struct Renderer {
     scene_layout: wgpu::BindGroupLayout,
     resolve_layout: wgpu::BindGroupLayout,
     post_layout: wgpu::BindGroupLayout,
-    scenes: [wgpu::RenderPipeline; 4],
+    scenes: [wgpu::RenderPipeline; 13],
     resolve: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
@@ -128,7 +128,16 @@ fn program(k: Kind) -> usize {
         Kind::Mandelbrot | Kind::Julia | Kind::Ship | Kind::Tricorn => 0,
         Kind::Bulb => 1,
         Kind::Box => 2,
-        Kind::Sponge | Kind::Crystal => 3,
+        Kind::Julia3d => 3,
+        Kind::Sponge => 4,
+        Kind::Crystal => 5,
+        Kind::Octa => 6,
+        Kind::Icosa | Kind::Dodeca => 7,
+        Kind::Flake => 8,
+        Kind::Tree => 9,
+        Kind::Hybrid => 10,
+        Kind::Bubbles => 11,
+        Kind::Vaults => 12,
     }
 }
 
@@ -228,7 +237,14 @@ impl Renderer {
             pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR)
         };
         let solid = |label, de: &str| {
-            scene(label, &format!("var<private> trap: vec4f;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
+            scene(label, &format!("var<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
+        };
+        let fold = |n: i32| {
+            solid("repliée", &format!("const FOLD: i32 = {n};\n{}", include_str!("kifs.wgsl")))
+        };
+        let inversion = |bubbles: bool| {
+            let src = include_str!("inversion.wgsl");
+            solid("inversion", &format!("const BUBBLES: bool = {bubbles};\n{src}"))
         };
         let res = module("lissage", format!("{common}{}", include_str!("resolve.wgsl")));
         let post_m = module("finition", include_str!("post.wgsl").into());
@@ -280,7 +296,16 @@ impl Renderer {
                 scene("formules", include_str!("flight.wgsl")),
                 solid("bulbe", include_str!("bulb.wgsl")),
                 solid("boîte", include_str!("box.wgsl")),
-                solid("repliée", include_str!("kifs.wgsl")),
+                solid("julia", include_str!("julia.wgsl")),
+                fold(0),
+                fold(1),
+                fold(2),
+                fold(3),
+                fold(4),
+                fold(5),
+                fold(6),
+                inversion(true),
+                inversion(false),
             ],
             resolve: pipeline("lissage", &resolve_layout, &res, "fs", HDR),
             blend: pipeline("fondu", &post_layout, &post_m, "blend", HDR),

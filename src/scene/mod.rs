@@ -4,16 +4,20 @@ pub mod dd;
 #[cfg(test)]
 mod diag;
 pub mod flight;
+pub mod folds;
 pub mod infinite;
 pub mod orbit;
 pub mod palette;
+pub mod trips;
 
 use crate::analysis::Features;
 use flight::{END_RADIUS, FORMULAS, Formula, Plan};
-use infinite::{Dive, Fold, TRIPS};
+use folds::{Fold, MAX_CYCLE};
+use infinite::Dive;
 use orbit::{Orbiter, Shape};
 use palette::{PALETTES, Palette};
 use std::sync::Arc;
+use trips::TRIPS;
 use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
 
 pub struct Rng(u64);
@@ -81,7 +85,7 @@ struct Layer {
     age: f32,
 }
 
-pub const PARAMS: usize = 13;
+pub const PARAMS: usize = 10 + MAX_CYCLE;
 
 /// Ce que le rendu doit dessiner pour une image d'une couche.
 pub struct LayerView {
@@ -101,19 +105,37 @@ pub enum Kind {
     Tricorn,
     Bulb,
     Box,
+    Julia3d,
     Sponge,
     Crystal,
+    Octa,
+    Icosa,
+    Dodeca,
+    Flake,
+    Tree,
+    Hybrid,
+    Bubbles,
+    Vaults,
 }
 impl Kind {
-    pub const ALL: [Kind; 8] = [
+    pub const ALL: [Kind; 17] = [
         Kind::Mandelbrot,
         Kind::Julia,
         Kind::Ship,
         Kind::Tricorn,
         Kind::Bulb,
         Kind::Box,
+        Kind::Julia3d,
         Kind::Sponge,
         Kind::Crystal,
+        Kind::Octa,
+        Kind::Icosa,
+        Kind::Dodeca,
+        Kind::Flake,
+        Kind::Tree,
+        Kind::Hybrid,
+        Kind::Bubbles,
+        Kind::Vaults,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -125,10 +147,35 @@ impl Kind {
             Kind::Box => "Mandelbox",
             Kind::Sponge => "Éponge infinie",
             Kind::Crystal => "Cristal infini",
+            Kind::Julia3d => "Julia 3D",
+            Kind::Octa => "Octaèdre infini",
+            Kind::Icosa => "Icosaèdre infini",
+            Kind::Dodeca => "Dodécaèdre infini",
+            Kind::Flake => "Flocon infini",
+            Kind::Tree => "Arbre infini",
+            Kind::Hybrid => "Hybride infini",
+            Kind::Bubbles => "Bulles infinies",
+            Kind::Vaults => "Grottes infinies",
         }
     }
+    /// Forme à zoom sans fin, s'il y a lieu.
+    pub fn fold(self) -> Option<Fold> {
+        Some(match self {
+            Kind::Sponge => Fold::Sponge,
+            Kind::Crystal => Fold::Crystal,
+            Kind::Octa => Fold::Octa,
+            Kind::Icosa => Fold::Icosa,
+            Kind::Dodeca => Fold::Dodeca,
+            Kind::Flake => Fold::Flake,
+            Kind::Tree => Fold::Tree,
+            Kind::Hybrid => Fold::Hybrid,
+            Kind::Bubbles => Fold::Bubbles,
+            Kind::Vaults => Fold::Vaults,
+            _ => return None,
+        })
+    }
     pub fn solid(self) -> bool {
-        matches!(self, Kind::Bulb | Kind::Box | Kind::Sponge | Kind::Crystal)
+        !matches!(self, Kind::Mandelbrot | Kind::Julia | Kind::Ship | Kind::Tricorn)
     }
 }
 
@@ -254,16 +301,21 @@ impl Director {
                 };
                 Scene::Flight(Flight { plan: Arc::new(plan), log_radius: r, angle, prev: (r, angle) })
             }
-            Kind::Bulb | Kind::Box => {
-                let shape = if kind == Kind::Bulb { Shape::Bulb } else { Shape::Box };
+            Kind::Bulb | Kind::Box | Kind::Julia3d => {
+                let shape = match kind {
+                    Kind::Bulb => Shape::Bulb,
+                    Kind::Box => Shape::Box,
+                    _ => Shape::Julia,
+                };
                 let orbiter = Box::new(Orbiter::new(shape, self.rng.unit()));
                 let prev = orbiter.cam;
                 Scene::Orbit { orbiter, prev }
             }
-            Kind::Sponge | Kind::Crystal => {
-                let fold = if kind == Kind::Sponge { Fold::Sponge } else { Fold::Crystal };
+            _ => {
+                let fold = kind.fold()?;
                 let trips: Vec<_> = TRIPS.iter().filter(|t| t.fold == fold).collect();
-                let trip = *trips[self.rng.below(trips.len())];
+                let pick = std::env::var("PSYWAVE_TRIP").ok().and_then(|v| v.parse().ok());
+                let trip = **trips.get(pick.unwrap_or_else(|| self.rng.below(trips.len())))?;
                 Scene::Dive(Box::new(Dive::new(trip, &mut self.rng)?))
             }
         };
@@ -495,14 +547,28 @@ impl Layer {
                 *prev = orbiter.cam;
                 p[8] = [0.0, 0.0, 0.0, 1.0];
                 p[9] = [orbiter.power, orbiter.twist, 0.0, 1.0];
+                if orbiter.shape == Shape::Julia {
+                    p[10] = orbit::julia_constant(orbiter.power, orbiter.twist);
+                }
             }
             Scene::Dive(d) => {
                 camera(&mut p, &d.cam, &d.prev);
                 p[3][3] = 1.0;
-                p[8] = e(d.center, d.r);
-                p[9] = [d.shape.scale, d.steps as f32, (d.trip.fold == Fold::Crystal) as u8 as f32, 0.0];
-                for i in 0..3 {
-                    p[10 + i] = e(d.shape.rot[i], d.shape.offset[i]);
+                let a = &d.anchor;
+                p[8] = e(a.center, d.r);
+                p[9] = [d.shape.scale, a.cycle as f32, 0.0, 0.0];
+                if d.trip.fold.inversive() {
+                    for (row, stop) in p[10..].iter_mut().zip(a.stops) {
+                        *row = e(stop, 0.0);
+                    }
+                    for i in 0..3 {
+                        p[10 + i][3] = d.shape.offset[i];
+                    }
+                } else {
+                    for i in 0..3 {
+                        p[10 + i] = e(d.shape.rot[i], d.shape.shift[i]);
+                    }
+                    p[13][0] = d.shape.offset[0];
                 }
             }
         }

@@ -31,6 +31,7 @@ fn main() {
     let only = a.get(12).and_then(|n| Kind::ALL.into_iter().find(|k| format!("{k:?}") == *n));
     let mut d = Director::starting(num(9, 1.0) as u64, only.unwrap_or(Kind::Mandelbrot));
     d.soft = a.get(10).is_some_and(|s| s == "doux");
+    // Essai d'une plongée précise : TRIP=numéro.
     let mut an = Analyzer::new();
     let mut pos = ((start - 15.0).max(0.0) * 48000.0) as usize;
     let from = (start * 48000.0) as usize;
@@ -38,7 +39,7 @@ fn main() {
     pos = from;
     let dt = 1.0 / fps;
     let small = h <= 200; // petit format : on relit chaque image pour la luminosité
-    let (mut log, mut ms) = (String::from("t,ms,echelle,scene,G,M,A,accent,lum,cellules\n"), std::array::from_fn::<Vec<f32>, 8, _>(|_| vec![]));
+    let (mut log, mut ms) = (String::from("t,ms,echelle,scene,G,M,A,accent,lum,cellules\n"), std::array::from_fn::<Vec<f32>, 17, _>(|_| vec![]));
     let mut next = 0.0;
     for i in 0..(secs * fps) as usize {
         let t = i as f32 * dt;

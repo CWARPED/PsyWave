@@ -24,6 +24,8 @@ pub fn cross(a: V3, b: V3) -> V3 {
 pub enum Shape {
     Bulb,
     Box,
+    /// Julia en quatre dimensions, dont on voit une tranche.
+    Julia,
 }
 /// Taille ramenant la Mandelbox à celle du Mandelbulb.
 pub const BOX_SIZE: f32 = 2.6;
@@ -34,10 +36,47 @@ impl Shape {
         match self {
             Shape::Bulb => distance(p, a, b, iters),
             Shape::Box => box_distance(mul(p, BOX_SIZE), a, b, iters) / BOX_SIZE,
+            Shape::Julia => julia_distance(p, julia_constant(a, b), iters + 2),
         }
     }
 }
 
+const JULIAS: [[f32; 4]; 5] = [
+    [-0.291, -0.399, 0.339, 0.437],
+    [-0.200, 0.600, 0.200, 0.200],
+    [-0.213, -0.041, -0.563, -0.560],
+    [-0.125, -0.256, 0.847, 0.090],
+    [-0.450, -0.447, 0.181, 0.306],
+];
+/// Constante de la Julia numéro `which`, qui ondule avec `phase`.
+pub fn julia_constant(phase: f32, which: f32) -> [f32; 4] {
+    let mut c = JULIAS[which as usize % JULIAS.len()];
+    for (i, v) in c.iter_mut().enumerate() {
+        *v += 0.035 * (phase * (1.0 + 0.37 * i as f32) + i as f32 * 1.9).sin();
+    }
+    c
+}
+/// Distance estimée à la Julia 3D (identique à `julia.wgsl`).
+fn julia_distance(p: V3, c: [f32; 4], iters: u32) -> f32 {
+    let mut q = [p[0], p[1], p[2], 0.0];
+    let len2 = |q: [f32; 4]| q.iter().map(|v| v * v).sum::<f32>();
+    let (mut d2, mut r2) = (1.0f32, len2(q));
+    for _ in 0..iters {
+        d2 *= 4.0 * r2;
+        let w = 2.0 * q[0];
+        q = [
+            q[0] * q[0] - q[1] * q[1] - q[2] * q[2] - q[3] * q[3] + c[0],
+            w * q[1] + c[1],
+            w * q[2] + c[2],
+            w * q[3] + c[3],
+        ];
+        r2 = len2(q);
+        if r2 > 64.0 {
+            break;
+        }
+    }
+    0.25 * r2.max(1e-9).ln() * (r2 / d2.max(1e-12)).sqrt()
+}
 /// Distance estimée à la Mandelbox (identique à `box.wgsl`).
 fn box_distance(q: V3, scale: f32, inner: f32, iters: u32) -> f32 {
     let (mut z, mut dr) = (q, 1.0f32);
@@ -106,8 +145,16 @@ impl Orbiter {
             path: seed * 100.0,
             radius: Spring::at(2.2),
             look: [Spring::at(0.0), Spring::at(0.0), Spring::at(0.0)],
-            power: if shape == Shape::Bulb { 8.0 } else { -1.6 },
-            twist: if shape == Shape::Bulb { 0.0 } else { 0.25 },
+            power: match shape {
+                Shape::Bulb => 8.0,
+                Shape::Box => -1.6,
+                Shape::Julia => 0.0,
+            },
+            twist: match shape {
+                Shape::Bulb => 0.0,
+                Shape::Box => 0.25,
+                Shape::Julia => (seed * 997.0).floor() % JULIAS.len() as f32,
+            },
             cam: Camera { pos: [2.2, 0.0, 0.0], right: [0.0; 3], up: [0.0; 3], fwd: [0.0; 3] },
             clearance: 1.0,
             hurry: 0.0,
@@ -150,7 +197,7 @@ impl Orbiter {
         let s = 0.5 + 0.5 * (self.path * 0.11).sin();
         let alt = 0.17 + 0.55 * s * s * s;
         let ahead = self.az + 0.62;
-        let look = mul(dir(ahead, elevation(ahead) * 0.8), 0.80 - 0.6 * (alt - 0.17).min(1.0));
+        let look = mul(dir(ahead, elevation(ahead) * 0.8), if self.shape == Shape::Julia { 0.15 } else { 0.80 - 0.6 * (alt - 0.17).min(1.0) });
         (look, top + alt)
     }
 
@@ -183,6 +230,7 @@ impl Orbiter {
         let slow = (self.path * 0.045).sin();
         let (want, twist) = match self.shape {
             Shape::Bulb => (8.0 + 1.1 * slow + 0.9 * deform, 0.35 * (self.path * 0.03).sin() * PI / 2.0),
+            Shape::Julia => (self.path * 0.12 + 0.5 * deform, self.twist),
             Shape::Box => (-1.62 - 0.14 * slow - 0.06 * deform, 0.25 + 0.06 * (self.path * 0.03).sin()),
         };
         smooth_to(&mut self.power, want, dt, 0.9);

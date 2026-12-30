@@ -378,6 +378,9 @@ impl App {
         let span = st.since.elapsed().as_secs_f32();
         if span >= 1.0 {
             let ips = st.frames as f32 / span;
+            if self.started.elapsed().as_secs_f32() > 3.0 {
+                renderer.adapt.pacing(ips, st.late as f32 / st.frames.max(1) as f32);
+            }
             let lag = st.lags.iter().sum::<f32>() / st.lags.len().max(1) as f32;
             let kind = self.director.kind().name();
             st.line = format!(
