@@ -5,6 +5,8 @@ set -u
 cd "$(dirname "$0")"
 W=$1 H=$2 S=$3 D=$4 A=$5; shift 5
 mkdir -p "$D"
+# Réglages à part : un essai ne touche jamais à ceux de l'utilisateur.
+export PSYWAVE_REGLAGES=${PSYWAVE_REGLAGES:-$PWD/$D/reglages.txt}
 SINK=psywave_essai_$$
 MOD=$(pactl load-module module-null-sink sink_name=$SINK sink_properties=device.description=PsyWaveEssai)
 if [ -n "$A" ]; then

@@ -156,7 +156,7 @@ fn on_reste_dans_le_mode_choisi() {
         let seen = run(&mut d, 900);
         println!("{seen:?}");
         assert!(seen.len() >= 5 && seen.iter().all(|k| k.solid() == first.solid()));
-        d.toggle_mode();
+        d.set_mode(!d.solid());
         let seen = run(&mut d, 300);
         println!("après Tab : {seen:?}");
         assert!(seen.len() >= 2 && seen[1..].iter().all(|k| k.solid() != first.solid()));
@@ -209,4 +209,68 @@ fn la_palette_avance_seulement_si_on_le_demande() {
     let (seen, jump) = names(true);
     println!("{seen:?}, plus grand pas de couleur {jump:.4}");
     assert!(seen.len() >= 6 && jump < 0.01);
+}
+
+/// Avance de `secs` secondes ; renvoie les fractales vues et la durée de chacune.
+fn watch(d: &mut Director, secs: usize, surge_every: usize) -> Vec<(Kind, f32)> {
+    let mut seen = vec![(d.kind(), 0.0)];
+    let mut f = Features::default();
+    for i in 0..30 * secs {
+        if surge_every > 0 && i % (30 * surge_every) == 0 {
+            f.surges += 1;
+        }
+        d.update(1.0 / 30.0, &f);
+        if d.kind() != seen.last().unwrap().0 {
+            seen.push((d.kind(), 0.0));
+        }
+        seen.last_mut().unwrap().1 += 1.0 / 30.0;
+        std::thread::sleep(std::time::Duration::from_micros(60));
+    }
+    seen
+}
+
+#[test]
+fn le_cycle_suit_les_choix() {
+    let mut d = Director::starting(5, Kind::Tree);
+    d.cycle.set_all(true, false);
+    for k in [Kind::Tree, Kind::Bubbles, Kind::Flake] {
+        d.cycle.enabled[k as usize] = true;
+    }
+    d.cycle.period = 20.0;
+    d.cycle.surges = false;
+    let seen = watch(&mut d, 200, 3);
+    println!("toutes les 20 s : {seen:?}");
+    assert!(seen.iter().all(|(k, _)| [Kind::Tree, Kind::Bubbles, Kind::Flake].contains(k)));
+    assert!(seen[1..seen.len() - 1].iter().all(|(_, t)| (19.0..22.5).contains(t)));
+    // Passages forts : plus tôt, mais jamais avant la moitié du temps.
+    d.cycle.surges = true;
+    let seen = watch(&mut d, 200, 3);
+    println!("avec passages forts : {seen:?}");
+    assert!(seen[2..seen.len() - 1].iter().all(|(_, t)| (9.5..16.0).contains(t)));
+    // Désactivé : on ne bouge plus, sauf demande.
+    d.cycle.auto = false;
+    watch(&mut d, 8, 0);
+    assert_eq!(watch(&mut d, 900, 3).len(), 1);
+    d.show(Kind::Vaults);
+    assert_eq!(watch(&mut d, 8, 0).last().unwrap().0, Kind::Vaults);
+    assert_eq!(d.remaining(), None);
+}
+
+#[test]
+fn une_seule_fractale_2d_repart_ailleurs_sans_changer() {
+    let mut d = Director::starting(5, Kind::Julia);
+    d.cycle.set_all(false, false);
+    d.cycle.enabled[Kind::Julia as usize] = true;
+    let mut restarts = 0;
+    let mut last = d.radius().unwrap();
+    for _ in 0..30 * 900 {
+        d.update(1.0 / 30.0, &Features::default());
+        assert_eq!(d.kind(), Kind::Julia);
+        let r = d.radius().unwrap();
+        restarts += (r > last * 100.0) as u32;
+        last = r;
+        std::thread::sleep(std::time::Duration::from_micros(500));
+    }
+    assert!(restarts >= 2, "{restarts}");
+    d.next();
 }

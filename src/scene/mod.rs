@@ -82,7 +82,6 @@ struct Layer {
     scene: Scene,
     serial: u64,
     color: f32,
-    age: f32,
 }
 
 pub const PARAMS: usize = 10 + MAX_CYCLE;
@@ -191,6 +190,35 @@ pub struct View {
     pub soft: bool,
 }
 
+/// Ce que l'utilisateur veut voir défiler, et à quel rythme.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cycle {
+    pub enabled: [bool; Kind::ALL.len()],
+    pub auto: bool,
+    /// Secondes entre deux changements.
+    pub period: f32,
+    /// Un passage fort peut avancer le changement, à partir de la moitié du temps.
+    pub surges: bool,
+}
+impl Default for Cycle {
+    fn default() -> Self {
+        Self { enabled: [true; Kind::ALL.len()], auto: true, period: 90.0, surges: true }
+    }
+}
+impl Cycle {
+    pub fn kinds(&self, solid: bool) -> impl Iterator<Item = Kind> + '_ {
+        Kind::ALL.into_iter().filter(move |k| k.solid() == solid && self.enabled[*k as usize])
+    }
+    pub fn count(&self, solid: bool) -> usize {
+        self.kinds(solid).count()
+    }
+    pub fn set_all(&mut self, solid: bool, on: bool) {
+        for k in Kind::ALL.into_iter().filter(|k| k.solid() == solid) {
+            self.enabled[k as usize] = on;
+        }
+    }
+}
+
 pub struct Director {
     layers: [Option<Layer>; 2],
     current: usize,
@@ -212,17 +240,16 @@ pub struct Director {
     /// Position dans la suite des palettes : 1,5 = à mi-chemin entre la 2e et la 3e.
     palette: f32,
     shown: Palette,
+    /// Temps passé sur la fractale actuelle, toutes destinations confondues.
+    stay: f32,
+    pub cycle: Cycle,
     pub evolve: bool,
+    pub palette_secs: f32,
     pub intensity: f32,
     pub soft: bool,
 }
 
 const FADE: f32 = 3.2;
-/// Durée minimale d'une scène avant qu'un passage fort puisse la changer.
-const STAY: f32 = 45.0;
-/// Durée des scènes sans fin naturelle.
-const LONG: f32 = 90.0;
-
 impl Director {
     pub fn new(seed: u64) -> Self {
         Self::starting(seed, Kind::Mandelbrot)
@@ -280,7 +307,10 @@ impl Director {
             seen: (0, 0),
             palette: 0.0,
             shown: PALETTES[0],
+            stay: 0.0,
+            cycle: Cycle::default(),
             evolve: false,
+            palette_secs: 30.0,
             intensity: 1.0,
             soft: false,
         };
@@ -320,7 +350,7 @@ impl Director {
             }
         };
         self.serial += 1;
-        Some(Layer { kind, scene, serial: self.serial, color: self.rng.unit(), age: 0.0 })
+        Some(Layer { kind, scene, serial: self.serial, color: self.rng.unit() })
     }
 
     fn layer(&self) -> Option<&Layer> {
@@ -331,6 +361,12 @@ impl Director {
     }
     pub fn palette_name(&self) -> &'static str {
         PALETTES[self.palette.round() as usize % PALETTES.len()].name
+    }
+    pub fn palette_index(&self) -> usize {
+        self.palette.round() as usize % PALETTES.len()
+    }
+    pub fn set_palette(&mut self, i: usize) {
+        self.palette = (i % PALETTES.len()) as f32;
     }
     pub fn next_palette(&mut self) {
         self.palette = (self.palette.round() + 1.0) % PALETTES.len() as f32;
@@ -350,33 +386,48 @@ impl Director {
         }
     }
 
-    /// Une autre fractale du même mode, en évitant les dernières vues.
+    /// Une autre fractale choisie du même mode, en évitant les dernières vues.
+    /// S'il n'y en a pas d'autre, la même, pour une nouvelle destination.
     fn another(&mut self) -> Kind {
-        let family: Vec<Kind> = Kind::ALL.into_iter().filter(|k| k.solid() == self.solid).collect();
-        let keep = family.len() - 2;
-        self.recent.retain(|k| k.solid() == self.solid);
-        while self.recent.len() > keep {
+        let now = self.pending.map_or(self.kind(), |p| p.0);
+        let family: Vec<Kind> = self.cycle.kinds(self.solid).filter(|k| *k != now).collect();
+        if family.is_empty() {
+            let any = Kind::ALL.into_iter().find(|k| k.solid() == self.solid);
+            return if now.solid() == self.solid { now } else { any.unwrap_or(now) };
+        }
+        self.recent.retain(|k| family.contains(k));
+        while self.recent.len() >= family.len() {
             self.recent.remove(0);
         }
-        let now = self.kind();
-        let fresh: Vec<Kind> =
-            family.into_iter().filter(|k| !self.recent.contains(k) && *k != now).collect();
+        let fresh: Vec<Kind> = family.into_iter().filter(|k| !self.recent.contains(k)).collect();
         fresh[self.rng.below(fresh.len())]
     }
     /// Fractale suivante, sans changer de mode. Renvoie celle qui arrive.
-    pub fn next(&mut self) -> Option<Kind> {
-        (self.transition.is_none()).then(|| {
-            let k = self.another();
-            self.pending = Some((k, 0.0));
-            k
-        })
+    pub fn next(&mut self) -> Kind {
+        let k = self.another();
+        self.show(k);
+        k
+    }
+    /// Montre cette fractale dès que possible ; le mode suit.
+    pub fn show(&mut self, k: Kind) {
+        self.solid = k.solid();
+        self.pending = Some((k, 0.0));
     }
     /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
-    pub fn toggle_mode(&mut self) -> bool {
-        self.solid = !self.solid;
-        let k = self.another();
-        self.pending = Some((k, 0.0));
+    pub fn set_mode(&mut self, solid: bool) {
+        if solid != self.solid {
+            self.solid = solid;
+            let k = self.another();
+            self.show(k);
+        }
+    }
+    pub fn solid(&self) -> bool {
         self.solid
+    }
+    /// Secondes avant le prochain changement prévu.
+    pub fn remaining(&self) -> Option<f32> {
+        (self.cycle.auto && self.cycle.kinds(self.solid).any(|k| k != self.kind()))
+            .then(|| (self.cycle.period - self.stay).max(0.0))
     }
 
     pub fn update(&mut self, dt: f32, f: &Features) -> View {
@@ -400,26 +451,27 @@ impl Director {
         }
         self.ring[0] += dt * 1.5;
 
-        let (age, ended) = match self.layer() {
-            Some(l) => (
-                l.age,
-                match &l.scene {
-                    Scene::Flight(s) => s.log_radius < END_RADIUS.ln() + 2.5,
-                    _ => l.age > LONG,
-                },
-            ),
-            None => (0.0, true),
-        };
-        let surge = f.surges != self.seen.1;
+        self.stay += dt;
+        let surge = f.surges != self.seen.1 && self.cycle.surges;
         self.seen.1 = f.surges;
-        if self.transition.is_none() && self.pending.is_none() && (ended || (surge && age > STAY)) {
+        if self.transition.is_none() && self.pending.is_none() {
+            let due = self.stay > self.cycle.period || surge && self.stay > 0.5 * self.cycle.period;
+            // Un zoom 2D a une fin : sans changement prévu, il repart ailleurs.
+            let over = match self.layer().map(|l| &l.scene) {
+                Some(Scene::Flight(s)) => s.log_radius < END_RADIUS.ln() + 2.5,
+                Some(_) => false,
+                None => true,
+            };
             // Attend le prochain kick, une seconde au plus.
-            self.pending = Some((self.another(), 1.0));
+            if due && self.remaining().is_some() {
+                self.pending = Some((self.another(), 1.0));
+            } else if over {
+                self.pending = Some((self.kind(), 1.0));
+            }
         }
 
         let (drive, swell, bass) = (self.drive.x, self.swell.x, self.bass.x);
         for l in self.layers.iter_mut().flatten() {
-            l.age += dt;
             l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
             match &mut l.scene {
                 Scene::Flight(s) => {
@@ -445,7 +497,10 @@ impl Director {
                     self.transition = Some(0.0);
                     self.pending = None;
                     self.recent.push(kind);
-                } else if wait < -1.5 {
+                    if kind != self.kind() {
+                        self.stay = 0.0;
+                    }
+                } else if wait < -6.0 {
                     self.recent.push(kind);
                     self.pending = Some((self.another(), 0.0));
                 }
@@ -468,7 +523,7 @@ impl Director {
         // Palette : fixe, ou en route vers la suivante si l'option est active.
         let count = PALETTES.len();
         if self.evolve {
-            self.palette = (self.palette + dt * (0.025 + 0.035 * drive)) % count as f32;
+            self.palette = (self.palette + dt * (0.75 + 0.5 * drive) / self.palette_secs) % count as f32;
         }
         let at = self.palette as usize % count;
         let mut wanted = PALETTES[at];
@@ -481,13 +536,15 @@ impl Director {
             // Pulsation : la vue avance sur les graves puis revient.
             pulse: 0.085 * bass,
         };
+        let lamp = 1.0 / self.intensity.max(1.0);
         let layers = [0, 1].map(|i| self.layers[i].as_mut().map(|l| l.view(&look)));
         View {
             layers,
             mix,
             palette: self.shown,
-            music: [bass, swell.max(0.0), 0.45 * self.kick.x, f.kick * k],
-            ring: self.ring,
+            // Au-delà de 100 %, la réaction amplifie le mouvement mais plus la lumière (flashs).
+            music: [bass * lamp, swell.max(0.0) * lamp, 0.45 * self.kick.x * lamp, f.kick * k * lamp],
+            ring: [self.ring[0], self.ring[1] * lamp],
             time: self.time,
             soft: self.soft,
         }

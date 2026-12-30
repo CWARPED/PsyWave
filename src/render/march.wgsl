@@ -60,10 +60,10 @@ fn sky(dir: vec3f) -> vec3f {
     var halo = 1e9;
     for (var i = 0; i < 160; i++) {
         // Agrandissement au-delà duquel un détail tient dans moins d'un pixel.
-        fine = 1.2 / (cone * max(t, 0.02) * L.p[8].w);
+        fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
-        if (dist < cone * t * 0.6) { hit = true; break; }
+        if (dist < cone * t * 0.6 / L.color.z) { hit = true; break; }
         t += dist;
         steps += 1.0;
         if (t > t_max) { break; }
@@ -88,11 +88,14 @@ fn sky(dir: vec3f) -> vec3f {
     fine *= 0.25; // ombres et creux : un relief plus grossier suffit
     var shadow = 1.0;
     var s = eps * 4.0;
+    // Ombres désactivées : une pénombre moyenne garde le relief lisible.
+    if (L.color.w < 0.5) { shadow = 0.7; s = 9.0; }
     for (var i = 0; i < 28; i++) {
+        if (s > 1.5) { break; }
         let q = p + n * eps * 2.0 + sun * s;
         let h = map(q);
         shadow = min(shadow, 14.0 * h / s);
-        if (shadow < 0.01 || s > 1.5) { break; }
+        if (shadow < 0.01) { break; }
         s += clamp(h, eps, 0.2);
     }
     shadow = clamp(shadow, 0.0, 1.0);

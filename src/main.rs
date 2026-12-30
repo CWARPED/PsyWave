@@ -1,8 +1,10 @@
 //! PsyWave : fenêtre, clavier et assemblage des trois blocs (son, scène, rendu).
+mod ui;
 use psywave::analysis::{Analyzer, Features};
 use psywave::audio::{Source, system::SystemAudio};
-use psywave::render::{Gpu, Renderer};
+use psywave::render::{Gpu, Quality, Renderer};
 use psywave::scene::{Director, Kind};
+use psywave::settings::Settings;
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -12,7 +14,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, NamedKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
-const HELP: &str = "PsyWave — prototype
+const HELP: &str = "PsyWave
   --fenetre          ouvre dans une fenêtre au lieu du plein écran
   --3d               démarre en 3D
   --sortie NOM       écoute une sortie audio précise (voir : pactl list short sinks)
@@ -20,7 +22,8 @@ const HELP: &str = "PsyWave — prototype
 Essais :
   --duree S          quitte après S secondes
   --mesures F.csv    écrit une ligne de mesures par seconde
-  --captures DIR:S   enregistre une image toutes les S secondes";
+  --captures DIR:S   enregistre une image toutes les S secondes
+  --touches 5:f,8:m  simule des touches (seconde:touche)";
 
 #[derive(Default)]
 struct Options {
@@ -31,6 +34,7 @@ struct Options {
     secs: Option<f32>,
     metrics: Option<String>,
     captures: Option<(String, f32)>,
+    keys: Vec<(f32, String)>,
 }
 
 fn options() -> Result<Options, String> {
@@ -49,6 +53,12 @@ fn options() -> Result<Options, String> {
                 let v = val()?;
                 let (d, s) = v.rsplit_once(':').ok_or("format attendu : DIR:S")?;
                 o.captures = Some((d.into(), s.parse().map_err(|_| "intervalle invalide")?));
+            }
+            "--touches" => {
+                for k in val()?.split(',') {
+                    let (t, k) = k.split_once(':').ok_or("format attendu : 5:f,8:m")?;
+                    o.keys.push((t.parse().map_err(|_| "seconde invalide")?, k.into()));
+                }
             }
             "--aide" | "--help" | "-h" => return Err(String::new()),
             _ => return Err(format!("option inconnue : {a}")),
@@ -85,6 +95,8 @@ struct Screen {
     egui: egui_winit::State,
     egui_draw: egui_wgpu::Renderer,
     refresh: f32,
+    /// Limite d'images/s choisie, 0 = aucune.
+    limit: u32,
 }
 
 struct App {
@@ -100,7 +112,13 @@ struct App {
     seen_onsets: u32,
     help_until: Instant,
     note: (String, Instant),
-    show_stats: bool,
+    /// `applied` : dernière version transmise au reste de l'appli.
+    settings: Settings,
+    applied: Settings,
+    unsaved: Option<Instant>,
+    panel: bool,
+    tab: ui::Tab,
+    next_frame: Instant,
     cursor: bool,
     stats: Stats,
     shots: u32,
@@ -141,8 +159,22 @@ impl App {
             writeln!(f, "s,ips,pire_ms,en_retard,gpu_ms,echelle,attaque_image_ms,ram_mo,scene,bpm,volume").ok();
             f
         });
+        let mut settings = Settings::load();
+        settings.solid |= opt.solid;
+        settings.fullscreen &= !opt.windowed;
+        // On démarre par une fractale choisie dans le cycle.
+        let choices: Vec<Kind> = settings.cycle.kinds(settings.solid).collect();
+        let first = choices[seed as usize % choices.len()];
+        let mut director = Director::starting(seed, first);
+        director.set_palette(settings.palette);
         Self {
-            director: Director::starting(seed, if opt.solid { Kind::Crystal } else { Kind::Mandelbrot }),
+            director,
+            applied: settings.clone(),
+            settings,
+            unsaved: None,
+            panel: false,
+            tab: ui::Tab::default(),
+            next_frame: now,
             opt,
             heard,
             source,
@@ -154,7 +186,6 @@ impl App {
             seen_onsets: 0,
             help_until: now + Duration::from_secs(6),
             note: (String::new(), now),
-            show_stats: false,
             cursor: true,
             stats: Stats {
                 since: now, frames: 0, worst: 0.0, late: 0, lags: vec![], line: String::new(), file,
@@ -168,7 +199,7 @@ impl App {
         let mut attr = Window::default_attributes()
             .with_title("PsyWave")
             .with_inner_size(winit::dpi::LogicalSize::new(1280.0, 720.0));
-        if !self.opt.windowed {
+        if self.settings.fullscreen {
             attr = attr.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
         let window = Arc::new(el.create_window(attr).map_err(|e| format!("Fenêtre : {e}"))?);
@@ -203,6 +234,7 @@ impl App {
         surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, format, [config.width, config.height]);
         let ctx = egui::Context::default();
+        ui::style(&ctx);
         let egui = egui_winit::State::new(
             ctx, egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None,
         );
@@ -213,6 +245,7 @@ impl App {
         );
         let mut s = Screen {
             window, surface, config, gpu, renderer, egui, egui_draw, refresh: 60.0,
+            limit: self.settings.fps_limit,
         };
         s.follow_monitor();
         Ok(s)
@@ -224,40 +257,35 @@ impl App {
 
     fn key(&mut self, key: &Key, el: &ActiveEventLoop) {
         match key.as_ref() {
+            Key::Named(NamedKey::Escape) if self.panel => self.panel = false,
             Key::Named(NamedKey::Escape) => el.exit(),
             Key::Named(NamedKey::Space) => {
-                if let Some(k) = self.director.next() {
-                    self.say(k.name());
-                }
+                let k = self.director.next();
+                self.say(k.name());
             }
             Key::Named(NamedKey::Tab) => {
-                let solid = self.director.toggle_mode();
-                self.say(if solid { "Mode 3D" } else { "Mode 2D" });
+                self.settings.solid = !self.settings.solid;
+                self.say(if self.settings.solid { "Mode 3D" } else { "Mode 2D" });
             }
             Key::Character(c) => match c.to_lowercase().as_str() {
+                "m" => self.panel = !self.panel,
                 "p" => {
                     self.director.next_palette();
                     let n = self.director.palette_name();
                     self.say(format!("Palette : {n}"));
                 }
                 "c" => {
-                    self.director.evolve = !self.director.evolve;
-                    let on = self.director.evolve;
+                    self.settings.evolve = !self.settings.evolve;
+                    let on = self.settings.evolve;
                     self.say(if on { "Couleurs évolutives" } else { "Couleurs fixes" });
                 }
                 "d" => {
-                    self.director.soft = !self.director.soft;
-                    let on = self.director.soft;
+                    self.settings.soft = !self.settings.soft;
+                    let on = self.settings.soft;
                     self.say(if on { "Mode doux activé" } else { "Mode doux désactivé" });
                 }
-                "f" => {
-                    if let Some(s) = &self.screen {
-                        let full = s.window.fullscreen().is_some();
-                        s.window
-                            .set_fullscreen((!full).then_some(Fullscreen::Borderless(None)));
-                    }
-                }
-                "i" => self.show_stats = !self.show_stats,
+                "f" => self.settings.fullscreen = !self.settings.fullscreen,
+                "i" => self.settings.stats = !self.settings.stats,
                 "h" => self.help_until = Instant::now() + Duration::from_secs(6),
                 _ => {}
             },
@@ -265,7 +293,71 @@ impl App {
         }
     }
 
+    /// Transmet les réglages qui ont changé, et les enregistre une seconde plus tard.
+    fn apply(&mut self) {
+        // La palette bouge aussi toute seule quand les couleurs évoluent.
+        if self.settings.palette != self.applied.palette {
+            self.director.set_palette(self.settings.palette);
+        }
+        self.settings.palette = self.director.palette_index();
+        self.director.set_mode(self.settings.solid);
+        let s = &self.settings;
+        let d = &mut self.director;
+        d.cycle = s.cycle;
+        (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
+        if let Some(screen) = &mut self.screen {
+            let r = &mut screen.renderer;
+            r.quality = Quality { detail: s.detail, shadows: s.shadows, glow: s.glow, brightness: s.brightness };
+            r.adapt.enabled = s.auto_scale;
+            if !s.auto_scale {
+                r.adapt.scale = s.scale;
+            }
+            if screen.limit != s.fps_limit {
+                screen.limit = s.fps_limit;
+                screen.follow_monitor();
+            }
+            if s.fullscreen != self.applied.fullscreen {
+                screen.window.set_fullscreen(s.fullscreen.then_some(Fullscreen::Borderless(None)));
+            }
+        }
+        if *s != self.applied {
+            self.applied = s.clone();
+            self.unsaved = Some(Instant::now());
+        }
+        if self.unsaved.is_some_and(|t| t.elapsed() > Duration::from_secs(1)) {
+            self.save();
+        }
+    }
+
+    fn save(&mut self) {
+        if self.unsaved.take().is_some()
+            && let Err(e) = self.settings.save()
+        {
+            log::warn!("réglages non enregistrés : {e}");
+        }
+    }
+
+    /// Respecte la limite d'images par seconde choisie.
+    fn wait_turn(&mut self) {
+        let limit = self.settings.fps_limit;
+        if limit == 0 {
+            return;
+        }
+        let now = Instant::now();
+        if self.next_frame > now {
+            std::thread::sleep(self.next_frame - now);
+        }
+        self.next_frame = self.next_frame.max(now) + Duration::from_secs_f64(1.0 / limit as f64);
+    }
+
     fn frame(&mut self, el: &ActiveEventLoop) {
+        self.wait_turn();
+        let age = self.started.elapsed().as_secs_f32();
+        while let Some(i) = self.opt.keys.iter().position(|k| age >= k.0) {
+            let k = self.opt.keys.remove(i).1;
+            self.key(&Key::Character(k.into()), el);
+        }
+        self.apply();
         let now = Instant::now();
         let real = (now - self.last).as_secs_f32();
         self.last = now;
@@ -283,7 +375,15 @@ impl App {
         }
         let view = self.director.update(dt, &features);
         let texts = self.texts(&features, now);
+        let opener = ((self.help_until.saturating_duration_since(now)).as_secs_f32() / 0.6).min(1.0);
         let Some(s) = &mut self.screen else { return };
+        let state = ui::Now {
+            kind: self.director.kind(),
+            remaining: self.director.remaining(),
+            palette: self.director.palette_index(),
+            scale: s.renderer.adapt.scale,
+            refresh: s.refresh,
+        };
 
         use wgpu::CurrentSurfaceTexture as T;
         let tex = match s.surface.get_current_texture() {
@@ -309,11 +409,29 @@ impl App {
             }
         };
         let target = tex.texture.create_view(&Default::default());
+        let pace = s.pace();
         let Screen { renderer, egui, egui_draw, gpu, window, config, .. } = s;
-        let ui = (!texts.is_empty()).then(|| {
+        // Toujours appelée : sinon les événements de souris s'accumuleraient.
+        let ui = {
             let input = egui.take_egui_input(window);
             let ctx = egui.egui_ctx().clone();
-            let mut out = ctx.run_ui(input, |ui| overlay(ui.ctx(), &texts));
+            let mut out = ctx.run_ui(input, |ui| {
+                overlay(ui.ctx(), &texts);
+                if self.panel {
+                    let asked = ui::panel(ui.ctx(), &mut self.settings, &mut self.tab, &state);
+                    if let Some(k) = asked.show {
+                        self.director.show(k);
+                    }
+                    // Un clic à côté du panneau le ferme aussi.
+                    let ctx = ui.ctx();
+                    let outside = ctx.input(|i| i.pointer.any_pressed()) && !ctx.is_pointer_over_egui();
+                    if asked.close || outside {
+                        self.panel = false;
+                    }
+                } else if opener > 0.0 && ui::opener(ui.ctx(), opener) {
+                    self.panel = true;
+                }
+            });
             let set = std::mem::take(&mut out.textures_delta.set);
             let free = std::mem::take(&mut out.textures_delta.free);
             let jobs = ctx.tessellate(std::mem::take(&mut out.shapes), out.pixels_per_point);
@@ -325,9 +443,12 @@ impl App {
                 egui_draw.update_texture(&gpu.device, &gpu.queue, *id, d);
             }
             (jobs, desc, free)
-        });
+        };
         renderer.render(&view, dt, &target, |enc| {
-            let Some((jobs, desc, _)) = &ui else { return };
+            let (jobs, desc, _) = &ui;
+            if jobs.is_empty() {
+                return;
+            }
             egui_draw.update_buffers(&gpu.device, &gpu.queue, enc, jobs, desc);
             let mut pass = enc
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -349,9 +470,7 @@ impl App {
                 .forget_lifetime();
             egui_draw.render(&mut pass, jobs, desc);
         });
-        if let Some((_, _, free)) = ui {
-            free.iter().for_each(|id| egui_draw.free_texture(id));
-        }
+        ui.2.iter().for_each(|id| egui_draw.free_texture(id));
 
         let age = self.started.elapsed().as_secs_f32();
         if let Some((dir, every)) = &self.opt.captures
@@ -370,7 +489,7 @@ impl App {
         let st = &mut self.stats;
         st.frames += 1;
         st.worst = st.worst.max(real * 1e3);
-        st.late += (real > 1.5 / s.refresh) as u32;
+        st.late += (real > 1.5 / pace) as u32;
         if features.onsets != self.seen_onsets {
             self.seen_onsets = features.onsets;
             st.lags.push(heard.onset_at.elapsed().as_secs_f32() * 1e3);
@@ -398,7 +517,7 @@ impl App {
             (st.since, st.frames, st.worst, st.late) = (Instant::now(), 0, 0.0, 0);
             st.lags.clear();
         }
-        let show = now < self.help_until;
+        let show = self.panel || now < self.help_until;
         if show != self.cursor {
             self.cursor = show;
             window.set_cursor_visible(show);
@@ -413,7 +532,7 @@ impl App {
         let mut v = vec![];
         let left = |t: Instant| (t.saturating_duration_since(now).as_secs_f32() / 0.6).min(1.0);
         let a = left(self.help_until);
-        if a > 0.0 {
+        if a > 0.0 && !self.panel {
             let sound = match &self.source {
                 None => "Son indisponible".into(),
                 Some(s) if f.presence > 0.5 => format!("{} : reçu", s.label()),
@@ -421,7 +540,7 @@ impl App {
             };
             v.push((
                 egui::Align2::CENTER_BOTTOM,
-                format!("Tab  2D / 3D     Espace  autre fractale     P  palette     C  couleurs évolutives\nD  mode doux     F  plein écran     I  mesures     Échap  quitter\n{sound}"),
+                format!("M  réglages     Espace  autre fractale     Tab  2D / 3D     Échap  quitter\n{sound}"),
                 a,
             ));
         }
@@ -429,7 +548,7 @@ impl App {
         if a > 0.0 {
             v.push((egui::Align2::CENTER_TOP, self.note.0.clone(), a));
         }
-        if self.show_stats && !self.stats.line.is_empty() {
+        if self.settings.stats && !self.stats.line.is_empty() {
             v.push((egui::Align2::LEFT_TOP, self.stats.line.clone(), 1.0));
         }
         v
@@ -493,12 +612,17 @@ fn ram_mb() -> f32 {
 }
 
 impl Screen {
+    /// Images par seconde visées.
+    fn pace(&self) -> f32 {
+        if self.limit > 0 { self.refresh.min(self.limit as f32) } else { self.refresh }
+    }
+
     /// Cale l'objectif d'images/s sur l'écran où se trouve la fenêtre.
     fn follow_monitor(&mut self) {
         if let Some(hz) = self.window.current_monitor().and_then(|m| m.refresh_rate_millihertz()) {
             self.refresh = (hz as f32 / 1000.0).clamp(30.0, 500.0);
         }
-        self.renderer.adapt.budget_ms = 1000.0 / self.refresh * 0.75;
+        self.renderer.adapt.budget_ms = 1000.0 / self.pace() * 0.75;
         // Jamais moins de ~900 lignes calculées, sauf fenêtre plus petite.
         self.renderer.adapt.min = (900.0 / self.config.height as f32).clamp(0.4, 1.0);
     }
@@ -524,7 +648,10 @@ impl ApplicationHandler for App {
 
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(s) = &mut self.screen {
-            let _ = s.egui.on_window_event(&s.window, &event);
+            // Le clavier reste aux raccourcis : le panneau se pilote à la souris.
+            if !matches!(event, WindowEvent::KeyboardInput { .. }) {
+                let _ = s.egui.on_window_event(&s.window, &event);
+            }
         }
         match event {
             WindowEvent::CloseRequested => el.exit(),
@@ -536,6 +663,7 @@ impl ApplicationHandler for App {
                     s.config.width = size.width;
                     s.config.height = size.height;
                     s.surface.configure(&s.gpu.device, &s.config);
+                    log::info!("taille {}x{}", size.width, size.height);
                     s.renderer.resize([size.width, size.height]);
                     s.follow_monitor();
                 }
@@ -584,6 +712,7 @@ fn main() {
     if let Err(e) = el.run_app(&mut app) {
         app.error = Some(e.to_string());
     }
+    app.save();
     if let Some(e) = app.error {
         eprintln!("PsyWave ne peut pas démarrer. {e}");
         std::process::exit(1);

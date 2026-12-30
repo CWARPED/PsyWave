@@ -117,7 +117,7 @@ fn carte_partagee_on_allege_puis_on_revient() {
     a.budget_ms = 12.0;
     a.scale = 1.0;
     // Notre image prend 8 ms, mais un autre programme en prend autant avant la nôtre.
-    let mut run = |a: &mut Adapt, other: f32, secs: usize| {
+    let run = |a: &mut Adapt, other: f32, secs: usize| {
         let mut fps = 0.0;
         for _ in 0..secs {
             let ms = 1.0 + 7.0 * a.scale * a.scale;

@@ -32,6 +32,11 @@ fn main() {
     let mut d = Director::starting(num(9, 1.0) as u64, only.unwrap_or(Kind::Mandelbrot));
     d.soft = a.get(10).is_some_and(|s| s == "doux");
     // Essai d'une plongée précise : TRIP=numéro.
+    // Pire cas pour les flashs : tous les curseurs au maximum.
+    if std::env::var_os("MAXI").is_some() {
+        d.intensity = 1.5;
+        (r.quality.glow, r.quality.brightness) = (2.0, 1.4);
+    }
     let mut an = Analyzer::new();
     let mut pos = ((start - 15.0).max(0.0) * 48000.0) as usize;
     let from = (start * 48000.0) as usize;

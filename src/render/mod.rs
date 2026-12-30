@@ -98,6 +98,28 @@ struct Timer {
     state: Arc<AtomicU8>,
 }
 
+/// Réglages de rendu choisis par l'utilisateur.
+#[derive(Clone, Copy, Debug)]
+pub struct Quality {
+    /// Finesse du relief 3D : 1 = normale.
+    pub detail: f32,
+    pub shadows: bool,
+    pub glow: f32,
+    pub brightness: f32,
+}
+impl Default for Quality {
+    fn default() -> Self {
+        Self { detail: 1.0, shadows: true, glow: 1.0, brightness: 1.0 }
+    }
+}
+
+impl Quality {
+    /// Une image plus lumineuse rend les variations plus fortes : on les réduit d'autant.
+    fn calm(&self) -> f32 {
+        1.0 / (self.brightness.max(1.0).powi(2) * (1.0 + 0.3 * (self.glow - 1.0).max(0.0)))
+    }
+}
+
 pub struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -119,6 +141,7 @@ pub struct Renderer {
     frame: u64,
     meter_valid: bool,
     pub adapt: Adapt,
+    pub quality: Quality,
     /// Temps de calcul de la carte graphique pour la dernière image mesurée.
     pub gpu_ms: f32,
 }
@@ -324,6 +347,7 @@ impl Renderer {
             frame: 0,
             meter_valid: false,
             adapt: Adapt::new(),
+            quality: Quality::default(),
             gpu_ms: 0.0,
             queue: gpu.queue.clone(),
             device,
@@ -364,7 +388,7 @@ impl Renderer {
 
         for (slot, layer) in t.slots.iter_mut().zip(&view.layers) {
             let Some(l) = layer else { continue };
-            slot.prepare(&self.queue, l, view, [rw, rh], [w as f32, h as f32], jitter);
+            slot.prepare(&self.queue, l, view, [rw, rh], [w as f32, h as f32], jitter, self.quality);
         }
         self.queue.write_buffer(
             &self.post,
@@ -377,8 +401,13 @@ impl Renderer {
                     view.layers[1].is_some() as u8 as f32,
                     view.soft as u8 as f32,
                 ],
-                fx: [view.music[3], view.ring[0], view.ring[1], view.time],
-                misc: [dt, !self.meter_valid as u8 as f32, 0.0, 0.0],
+                fx: [
+                    view.music[3] * self.quality.calm(),
+                    view.ring[0],
+                    view.ring[1] * self.quality.calm(),
+                    view.time,
+                ],
+                misc: [dt, !self.meter_valid as u8 as f32, self.quality.glow, self.quality.brightness],
             }),
         );
         self.meter_valid = true;
@@ -529,6 +558,7 @@ impl Slot {
         res: [f32; 2],
         out: [f32; 2],
         jitter: [f32; 2],
+        quality: Quality,
     ) {
         if self.serial != l.serial {
             self.serial = l.serial;
@@ -550,8 +580,8 @@ impl Slot {
             bytemuck::bytes_of(&LayerUniform {
                 res: full(res),
                 jitter: [jitter[0], jitter[1], view.time, !self.fresh as u8 as f32],
-                music: view.music,
-                color: [l.color_offset, l.kind.solid() as u8 as f32, 0.0, 0.0],
+                music: view.music.map(|v| v * quality.calm()),
+                color: [l.color_offset, l.kind.solid() as u8 as f32, quality.detail, quality.shadows as u8 as f32],
                 out_res: full(out),
                 pal: view.palette.stops.map(rgb),
                 glow: rgb(view.palette.glow),

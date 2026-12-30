@@ -5,3 +5,4 @@ pub mod analysis;
 pub mod audio;
 pub mod render;
 pub mod scene;
+pub mod settings;
