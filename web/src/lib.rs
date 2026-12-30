@@ -2,6 +2,7 @@
 //! (`page/`) fournit le son, les boutons et le rythme des images.
 #![cfg(target_arch = "wasm32")]
 use psywave::analysis::{Analyzer, Features};
+use psywave::pad::Pad;
 use psywave::render::{Gpu, Renderer};
 use psywave::scene::flight::{self, FORMULAS, Plan};
 use psywave::scene::palette::PALETTES;
@@ -258,6 +259,20 @@ impl App {
         let d = &mut self.director.hand.drag;
         *d = [d[0] + x, d[1] + y];
     }
+    /// Souris prise, comme dans un jeu : déplacement en points.
+    pub fn look(&mut self, x: f32, y: f32) {
+        let k = 0.0022 * self.settings.mouse;
+        self.drag(x * k, if self.settings.invert { y * k } else { -y * k });
+    }
+    /// Manette en disposition standard ; renvoie les raccourcis demandés, séparés par des virgules.
+    pub fn pad(&mut self, axes: &[f32], pulls: &[f32], buttons: u32) -> String {
+        let [x, y, u, v] = std::array::from_fn(|i| axes.get(i).copied().unwrap_or(0.0));
+        let pull = std::array::from_fn(|i| pulls.get(i).copied().unwrap_or(0.0));
+        let pad = Pad { left: [x, -y], right: [u, -v], pull, buttons }.tidy();
+        let orders = pad.orders(self.director.pad.buttons);
+        self.director.pad = pad;
+        orders.join(",")
+    }
     /// Zoom d'une carte 2D sur un point de l'écran.
     pub fn zoom(&mut self, notches: f32, x: f32, y: f32) {
         self.director.hand.zoom += notches;
@@ -294,6 +309,7 @@ impl App {
         }
         d.cycle = s.cycle;
         d.pilot.speed = s.speed;
+        d.invert = s.invert;
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
         let r = &mut self.renderer;
         r.quality = s.quality();

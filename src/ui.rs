@@ -246,6 +246,8 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
     ui.weak("Orienter : flèches, ou glisser la souris.");
     let text = if now.manual { "Revenir à l'automatique  (V)" } else { "Contrôle manuel  (V)" };
     asked.manual = ui.button(text).clicked();
+    slide(ui, "Souris", &mut s.mouse, 0.2..=3.0, 0.05, percent);
+    ui.checkbox(&mut s.invert, "Inverser haut et bas");
     ui.separator();
     ui.checkbox(&mut s.cycle.auto, "Changer automatiquement");
     ui.add_enabled_ui(s.cycle.auto, |ui| {

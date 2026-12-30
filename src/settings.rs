@@ -13,6 +13,10 @@ pub struct Settings {
     pub palette: usize,
     /// Vitesse des plongées : 0 = arrêt, 1 = normale.
     pub speed: f32,
+    /// Sensibilité de la souris en contrôle manuel : 1 = normale.
+    pub mouse: f32,
+    /// Regard haut et bas inversés (souris et manette).
+    pub invert: bool,
     pub evolve: bool,
     /// Durée d'une palette quand les couleurs évoluent, en secondes.
     pub palette_secs: f32,
@@ -45,6 +49,8 @@ impl Default for Settings {
             cycle: Cycle::default(),
             palette: 0,
             speed: 1.0,
+            mouse: 1.0,
+            invert: false,
             evolve: false,
             palette_secs: 30.0,
             intensity: 1.0,
@@ -123,6 +129,8 @@ impl Settings {
         put("changement_secondes", self.cycle.period.to_string());
         put("changement_passages_forts", self.cycle.surges.to_string());
         put("vitesse", self.speed.to_string());
+        put("souris", self.mouse.to_string());
+        put("regard_inverse", self.invert.to_string());
         put("palette", self.palette.to_string());
         put("couleurs_evolutives", self.evolve.to_string());
         put("palette_secondes", self.palette_secs.to_string());
@@ -178,6 +186,8 @@ impl Settings {
                     s.palette = v.parse().unwrap_or(0) % crate::scene::palette::PALETTES.len()
                 }
                 "vitesse" => num(v, &mut s.speed, 0.0, MAX_SPEED),
+                "souris" => num(v, &mut s.mouse, 0.2, 3.0),
+                "regard_inverse" => flag(v, &mut s.invert),
                 "couleurs_evolutives" => flag(v, &mut s.evolve),
                 "palette_secondes" => num(v, &mut s.palette_secs, 5.0, 120.0),
                 "intensite" => num(v, &mut s.intensity, 0.0, 1.5),

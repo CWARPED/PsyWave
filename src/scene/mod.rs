@@ -13,6 +13,7 @@ pub mod palette;
 pub mod trips;
 
 use crate::analysis::Features;
+use crate::pad::{Pad, button};
 use flight::{END_RADIUS, FORMULAS, Plan};
 use folds::Fold;
 use free::{Body, Fly, Hand, Map, World};
@@ -257,6 +258,9 @@ pub struct Director {
     pub pilot: Pilot,
     /// Commandes du contrôle manuel, et s'il est actif.
     pub hand: Hand,
+    /// Manette, déjà nettoyée (`Pad::tidy`), et regard vertical inversé.
+    pub pad: Pad,
+    pub invert: bool,
     manual: bool,
     maps: u64,
     solid: bool,
@@ -344,6 +348,8 @@ impl Director {
             pace: Spring::at(1.0),
             pilot: Pilot::default(),
             hand: Hand { speed: 1.0, ..Default::default() },
+            pad: Pad::default(),
+            invert: false,
             manual: false,
             maps: 0,
             solid: first.solid(),
@@ -544,6 +550,23 @@ impl Director {
     pub fn manual(&self) -> bool {
         self.manual
     }
+    /// Clavier, souris et manette réunis.
+    fn held(&self, solid: bool) -> Hand {
+        let (p, mut h) = (&self.pad, self.hand);
+        let up = if self.invert { -1.0 } else { 1.0 };
+        h.roll += p.held(button::RB) as u8 as f32 - p.held(button::LB) as u8 as f32;
+        h.go[0] += p.left[0];
+        if solid {
+            h.go[2] += p.left[1];
+            // Au manche, un demi-tour prend un peu plus d'une seconde.
+            h.turn = [h.turn[0] + 2.3 * p.right[0], h.turn[1] + 1.7 * up * p.right[1]];
+            h.speed *= p.pace();
+        } else {
+            h.go[1] += p.left[1];
+            h.go[2] += p.right[1] + 1.5 * (p.pull[1] - p.pull[0]);
+        }
+        h
+    }
     /// Transforme la scène visible en scène libre, à l'endroit exact où elle en est.
     fn release(&mut self) {
         let i = if self.transition.is_some() { 1 - self.current } else { self.current };
@@ -608,12 +631,13 @@ impl Director {
             self.stay = 0.0;
         }
         // Mouvement du pilote adouci ; pas de changement automatique pendant qu'il pilote.
-        for (s, want) in self.steer.iter_mut().zip(self.pilot.steer) {
+        let steer = [0, 1].map(|i| if self.manual { 0.0 } else { self.pilot.steer[i] + self.pad.left[i] + self.pad.right[i] });
+        for (s, want) in self.steer.iter_mut().zip(steer) {
             s.step(want.clamp(-1.0, 1.0), dt, STEER_TIME);
         }
-        self.pace.step(self.pilot.speed, dt, 0.8);
+        self.pace.step(self.pilot.speed * self.pad.pace(), dt, 0.8);
         let pilot = Pilot { steer: self.steer.map(|s| s.x), speed: self.pace.x.max(0.0) };
-        if self.pilot.steer == [0.0; 2] {
+        if steer == [0.0; 2] {
             self.stay += dt;
         }
         let surge = f.surges != self.seen.1 && self.cycle.surges;
@@ -639,7 +663,8 @@ impl Director {
         let hand = Hand { drag: [0.0; 2], zoom: 0.0, face: false, ..self.hand };
         let mut hands = [Hand::default(); 2];
         if self.manual {
-            hands[if self.transition.is_some() { 1 - self.current } else { self.current }] = self.hand;
+            let solid = self.layers[self.current].as_ref().is_some_and(|l| l.kind.solid());
+            hands[if self.transition.is_some() { 1 - self.current } else { self.current }] = self.held(solid);
         }
         self.hand = hand;
         for (l, hand) in self.layers.iter_mut().zip(&hands) {

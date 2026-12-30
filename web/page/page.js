@@ -203,17 +203,43 @@ let saisie = null;
 // Touches de vol par leur place : Z S Q D A E sur un clavier français.
 const VOL = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'];
 const libreEcran = (e) => !e.ctrlKey && !e.altKey && !e.metaKey && !e.target.matches?.('input, select, audio');
+// En vol 3D, la souris est prise comme dans un jeu. Échap la rend, un clic la reprend.
+const prise = () => document.pointerLockElement === canvas;
+async function prendre() {
+  if (prise() || !app.manual() || !app.solid() || document.body.classList.contains('tactile') || !canvas.requestPointerLock) return;
+  // Sans accélération du système quand le navigateur le permet.
+  try { await canvas.requestPointerLock({ unadjustedMovement: true }); } catch { try { await canvas.requestPointerLock(); } catch { /* refusé : glisser marche toujours */ } }
+}
+addEventListener('mousemove', (e) => prise() && app.look(e.movementX, e.movementY));
+document.addEventListener('pointerlockchange', () => {
+  saisie = null;
+  if (!prise() && app.manual() && app.solid() && $('panneau').hidden) dire('Clic : reprendre la souris · V quitter', 4);
+});
+/** Manette : la première qui bouge, en disposition standard. */
+let manette = null;
+function lireManette() {
+  const actives = [...navigator.getGamepads?.() ?? []].filter((m) => m?.connected && m.mapping === 'standard');
+  const bouge = (m) => m.buttons.some((b) => b.pressed) || m.axes.some((a) => Math.abs(a) > 0.4);
+  const m = actives.find((x) => x.index === manette) ?? null;
+  if (!m || !bouge(m)) manette = (actives.find(bouge) ?? m)?.index ?? null;
+  const g = document.hasFocus() ? actives.find((x) => x.index === manette) : null;
+  if (!g) return app.pad([], [], 0);
+  const v = (i) => g.buttons[i]?.value ?? 0;
+  return app.pad(g.axes.slice(0, 4), [v(6), v(7)], g.buttons.reduce((s, b, i) => s | (b.pressed && i < 16 ? 1 << i : 0), 0));
+}
+addEventListener('gamepadconnected', () => dire('Manette : manches diriger · Y contrôle manuel · A plongée suivante · X autre fractale', 5));
 function manuel() {
   app.set_manual(!app.manual());
   lacher();
   $('b-manuel').setAttribute('aria-pressed', app.manual());
   if (!app.manual()) return dire('Plongée automatique');
   $('panneau').hidden = true;
+  prendre();
   if (document.body.classList.contains('tactile')) {
     return dire(app.solid() ? 'Manche : voler · glisser : regarder' : 'Glisser : se déplacer · pincer : zoomer', 5);
   }
   dire(app.solid()
-    ? 'Z S Q D voler · souris glissée ou flèches regarder · A E pencher · molette vitesse · R face à la fractale · V quitter'
+    ? 'Z S Q D voler · souris ou flèches regarder · A E pencher · molette vitesse · R face à la fractale · V quitter'
     : 'Souris glissée ou flèches se déplacer · molette ou Z S zoomer · A E tourner · R retrouver du détail · N nouveau départ · V quitter', 8);
 }
 function molette(crans, e) {
@@ -291,7 +317,8 @@ addEventListener('keydown', (e) => {
 addEventListener('keyup', (e) => { if (tenues.delete(e.key) | tenues.delete(e.code)) orienter(); });
 addEventListener('blur', lacher);
 canvas.addEventListener('pointerdown', (e) => {
-  if (e.button !== 0) return;
+  if (e.button !== 0 || prise()) return;
+  prendre();
   if (doigts.size > 1) return;
   canvas.setPointerCapture(e.pointerId);
   doigts.set(e.pointerId, [e.clientX, e.clientY]);
@@ -417,6 +444,8 @@ async function demarrer() {
       prochaine = Math.max(prochaine + 1000 / limite, now);
     }
     app.pace(limite ? Math.min(limite, hz) : hz);
+    for (const k of lireManette().split(',')) actions[k]?.();
+    if (prise() && !(app.manual() && app.solid() && $('panneau').hidden)) document.exitPointerLock();
     app.frame(now);
     if (libre) {
       const formule = app.wants();

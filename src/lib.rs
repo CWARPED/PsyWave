@@ -3,6 +3,7 @@
 //! le rendu ne connaît que ces mesures.
 pub mod analysis;
 pub mod audio;
+pub mod pad;
 pub mod render;
 pub mod scene;
 pub mod settings;

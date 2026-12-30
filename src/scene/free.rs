@@ -129,35 +129,42 @@ fn trunk(s: &Shape, p: D3) -> f64 {
 }
 
 /// Troncs, bulles et voûtes sont lisses : inutile d'approcher bien plus près que leur
-/// taille. Renvoie celle de l'élément le plus proche.
-fn grain(s: &Shape, c: D3) -> f64 {
+/// taille. Renvoie celle du plus grand élément parmi les plus proches.
+fn grain(w: &World, c: D3) -> f64 {
+    let s = &w.shape;
     let (mut p, mut k, mut frame) = (c, 1.0f64, [X, Y, Z]);
     let tree = s.fold == Fold::Tree;
-    let mut best = if tree { (trunk(s, p), 1.0) } else { (f64::MAX, 1.0) };
-    for n in 0..DEEP {
-        let d = if tree {
-            k *= turn(s, &mut p, &mut frame, n).0;
-            trunk(s, p) / k
-        } else {
-            solid(s, p, n) / k
-        };
-        if d < best.0 {
-            best = (d, k);
-        }
-        if !tree {
-            k *= turn(s, &mut p, &mut frame, n).0;
-        }
-        if tree && dd(p, p) > 400.0 || k > 1e15 {
-            break;
-        }
-    }
     let size = match s.fold {
         Fold::Tree => 4.0 * f64::from(s.offset[0]),
         Fold::Bubbles => 0.7 * f64::from(s.offset[0]),
         _ => 0.2,
     };
-    (size / best.1).max(FLOOR)
+    // (distance, taille)
+    let mut near = [(f64::MAX, 0.0); DEEP + 9];
+    let mut n = 0;
+    for f in &w.flats {
+        near[n] = (f.distance(c), f.size.min(0.3));
+        n += 1;
+    }
+    let mut low = near.iter().fold(f64::MAX, |m, v| m.min(v.0));
+    for i in 0..DEEP {
+        let d = if tree { trunk(s, p) } else { solid(s, p, i) } / k;
+        near[n] = (d, size / k);
+        n += 1;
+        low = low.min(d);
+        k *= turn(s, &mut p, &mut frame, i).0;
+        // Les éléments suivants sont trop petits pour changer le résultat.
+        if tree && dd(p, p) > 400.0 || k * low > 1e4 || k > 1e15 {
+            break;
+        }
+    }
+    // Le plus proche décide ; un voisin bien plus grand retient aussi, mais bien moins :
+    // assez pour ne pas emplir l'écran d'une seule paroi, sans jamais arrêter la descente.
+    let first = near[..n].iter().min_by(|a, b| a.0.total_cmp(&b.0)).map_or(0.0, |v| v.1);
+    let close = near[..n].iter().filter(|v| v.0 <= 1.2 * low);
+    close.fold(first.max(FLOOR), |m, v| m.max(0.1 * v.1))
 }
+
 /// Volume plein d'un tour des formes à inversion, au point replié.
 fn solid(s: &Shape, p: D3, n: usize) -> f64 {
     let mut q = p;
@@ -599,53 +606,133 @@ fn orbit_distance(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64) -> f64 {
     }
 }
 /// Étapes de la caméra dans un volume à une seule échelle (voir `bulb`, `box`, `julia.wgsl`).
+/// Les premiers tours, où toute la vue suit la caméra, sont résumés en une matrice.
 fn orbit_track(s: orbit::Shape, c: D3, a: f32, b: f32, unit: f64, out: &mut [[f32; 4]]) {
     let n = rounds(s, unit);
     let (a64, b64) = (f64::from(a), f64::from(b));
-    let (mut at, mut levels) = (HEAD, 0);
-    let row3 = |v: D3, w: f64| [v[0], v[1], v[2], w].map(|v| v as f32);
-    match s {
-        orbit::Shape::Julia => {
-            let mut q = [c[0], c[1], c[2], 0.0];
-            while levels < n && at < TRACK && q.iter().map(|v| v * v).sum::<f64>() < 64.0 {
-                out[at] = q.map(|v| v as f32);
-                (at, levels) = (at + 1, levels + 1);
-                q = julia_turn(q, orbit::julia_constant(a, b));
-            }
+    let size = if s == orbit::Shape::Box { f64::from(orbit::BOX_SIZE) } else { 1.0 };
+    let norm4 = |m: &[[f64; 3]; 4]| m.iter().map(|r| dd(*r, *r)).sum::<f64>().sqrt();
+    let k = orbit::julia_constant(a, b);
+    // État avant chaque tour : point, matrice de l'écart, dérivée de la distance.
+    let mut z = [c[0] * size, c[1] * size, c[2] * size, 0.0];
+    let mut m: [[f64; 3]; 4] = [[size, 0.0, 0.0], [0.0, size, 0.0], [0.0, 0.0, size], [0.0; 3]];
+    let start = m;
+    let mut dr = 1.0f64;
+    // Couleur des tours résumés, pondérée comme dans `march.wgsl::tint`.
+    let (mut skip, mut linear) = (0, true);
+    let mut head = (m, dr);
+    let mut rows = vec![];
+    for i in 0..n {
+        let r2 = z.iter().map(|v| v * v).sum::<f64>();
+        let far = match s {
+            orbit::Shape::Box => 1e4,
+            orbit::Shape::Bulb => 4.0,
+            orbit::Shape::Julia => 64.0,
+        };
+        if r2 > far {
+            break;
         }
-        orbit::Shape::Box => {
-            let q = c.map(|v| v * f64::from(orbit::BOX_SIZE));
-            let mut z = q;
-            while levels < n && at + 2 <= TRACK && dd(z, z) < 1e4 {
-                let f = box_fold(z);
-                let r2 = dd(f, f);
-                out[at] = row3(z, r2 - 1.0);
-                out[at + 1] = row3(z.map(|v| 1.0 - v.abs()), r2 - b64);
-                (at, levels) = (at + 2, levels + 1);
-                z = plus(q, f, a64 / r2.clamp(b64, 1.0));
+        // Étendue de la vue à ce tour ; au-delà d'une petite part, la matrice ne suffit plus.
+        let reach = 10.0 * unit * norm4(&m);
+        let p3 = [z[0], z[1], z[2]];
+        let r = r2.sqrt();
+        let (next, turn, edge, grow): ([f64; 4], [[f64; 4]; 4], f64, f64);
+        match s {
+            orbit::Shape::Julia => {
+                next = julia_turn(z, k);
+                let [x, y, u, v] = z.map(|v| 2.0 * v);
+                turn = [[x, -y, -u, -v], [y, x, 0.0, 0.0], [u, 0.0, x, 0.0], [v, 0.0, 0.0, x]];
+                (edge, grow) = (r, 2.0 * r);
             }
-        }
-        orbit::Shape::Bulb => {
-            let mut z = c;
-            while levels < n && at + 4 <= TRACK && dd(z, z) < 4.0 {
-                // Dérivée de tout le tour, par différences : l'écart y est minuscule.
-                let h = 1e-6;
-                let slope = [X, Y, Z].map(|e| {
-                    let (u, v) = (bulb_turn(plus(z, e, h), c, a64, b64), bulb_turn(plus(z, e, -h), c, a64, b64));
-                    [0, 1, 2].map(|i| (u[i] - v[i]) / (2.0 * h))
-                });
-                // Près de l'axe ou de la coupure des angles, la dérivée ne vaut plus rien.
-                let edge = z[0].hypot(z[1]).min(if z[0] < 0.0 { z[1].abs() } else { 1.0 });
-                out[at] = row3(z, (0.02 * edge).min(3e-4).powi(2));
+            orbit::Shape::Box => {
+                let f = box_fold(p3);
+                let f2 = dd(f, f);
+                let k = 1.0 / f2.clamp(b64, 1.0);
+                let q = c.map(|v| v * size);
+                let w = plus(q, f, k * a64);
+                next = [w[0], w[1], w[2], 0.0];
+                let inside = f2 > b64 && f2 < 1.0;
+                let mut t = [[0.0; 4]; 4];
                 for i in 0..3 {
-                    out[at + 1 + i] = row3([slope[0][i], slope[1][i], slope[2][i]], 0.0);
+                    for j in 0..3 {
+                        let flip = if p3[j].abs() > 1.0 { -1.0 } else { 1.0 };
+                        let d = (i == j) as u8 as f64 - if inside { 2.0 * f[i] * f[j] / f2 } else { 0.0 };
+                        t[i][j] = a64 * k * d * flip;
+                    }
                 }
-                (at, levels) = (at + 4, levels + 1);
-                z = bulb_turn(z, c, a64, b64);
+                turn = t;
+                let walls = p3.iter().fold(1.0f64, |m, v| m.min((1.0 - v.abs()).abs()));
+                edge = walls.min((f2.sqrt() - 1.0).abs()).min((f2.sqrt() - b64.sqrt()).abs());
+                grow = k * a64.abs();
             }
+            orbit::Shape::Bulb => {
+                let w = bulb_turn(p3, c, a64, b64);
+                next = [w[0], w[1], w[2], 0.0];
+                let h = 1e-6;
+                let mut t = [[0.0; 4]; 4];
+                for (j, e) in [X, Y, Z].into_iter().enumerate() {
+                    let (u, v) = (bulb_turn(plus(p3, e, h), c, a64, b64), bulb_turn(plus(p3, e, -h), c, a64, b64));
+                    for i in 0..3 {
+                        t[i][j] = (u[i] - v[i]) / (2.0 * h);
+                    }
+                }
+                turn = t;
+                // Près de l'axe ou de la coupure des angles, la dérivée ne vaut plus rien.
+                edge = z[0].hypot(z[1]).min(if z[0] < 0.0 { z[1].abs() } else { 1.0 });
+                grow = r.powf(a64 - 1.0) * a64;
+            }
+        }
+        linear &= reach < 2e-3 * edge.min(1.0);
+        rows.push((z, turn, edge, r2));
+        let add = if s == orbit::Shape::Julia { 0.0 } else { 1.0 };
+        let mut m2 = [0, 1, 2, 3].map(|i| [0, 1, 2].map(|j| (0..4).map(|l| turn[i][l] * m[l][j]).sum::<f64>()));
+        for i in 0..4 {
+            for j in 0..3 {
+                m2[i][j] += add * start[i][j];
+            }
+        }
+        (z, m, dr) = (next, m2, dr * grow + add);
+        if linear {
+            (skip, head) = (i + 1, (m, dr));
         }
     }
-    out[3] = [n as f32, 0.0, 0.0, levels as f32];
+    // Il faut au moins un tour pour finir.
+    if skip >= rows.len() {
+        rows.push((z, [[0.0; 4]; 4], 0.0, 0.0));
+    }
+    for i in 0..4 {
+        out[4 + i] = [head.0[i][0], head.0[i][1], head.0[i][2], 0.0].map(|v| v as f32);
+    }
+    out[8] = [head.1 as f32, skip as f32, 0.0, 0.0];
+    let (mut at, mut levels) = (9, 0);
+    let row3 = |v: &[f64], w: f64| [v[0], v[1], v[2], w].map(|v| v as f32);
+    let each = match s {
+        orbit::Shape::Julia => 1,
+        orbit::Shape::Box => 2,
+        orbit::Shape::Bulb => 4,
+    };
+    for (z, turn, edge, _) in &rows[skip.min(rows.len() - 1)..] {
+        if at + each > TRACK {
+            break;
+        }
+        match s {
+            orbit::Shape::Julia => out[at] = z.map(|v| v as f32),
+            orbit::Shape::Box => {
+                let f = box_fold([z[0], z[1], z[2]]);
+                let r2 = dd(f, f);
+                out[at] = row3(z, r2 - 1.0);
+                out[at + 1] = row3(&z.map(|v| 1.0 - v.abs()), r2 - b64);
+            }
+            orbit::Shape::Bulb => {
+                out[at] = row3(z, (0.02 * edge).min(3e-4).powi(2));
+                for i in 0..3 {
+                    out[at + 1 + i] = row3(&turn[i], 0.0);
+                }
+            }
+        }
+        (at, levels) = (at + each, levels + 1);
+    }
+    out[3] = [(n - skip.min(n - 1)) as f32, 0.0, 0.0, levels as f32];
 }
 
 #[derive(Clone)]
@@ -668,12 +755,7 @@ impl Body {
     fn floor(&self, c: D3) -> f64 {
         match self {
             Body::Fold(w) if w.shape.fold == Fold::Tree || w.shape.fold.inversive() => {
-                let q = w.inside(c);
-                let near = w.flats.iter().map(|f| (f.distance(q), f.size)).min_by(|a, b| a.0.total_cmp(&b.0));
-                match near {
-                    Some((d, size)) if 0.7 * d < distance(&w.shape, q, d) => size.min(0.3),
-                    _ => grain(&w.shape, q),
-                }
+                grain(w, w.inside(c))
             }
             Body::Fold(_) => FLOOR,
             Body::Orbit(..) => 2e-12,
@@ -762,7 +844,7 @@ impl Fly {
             self.spin[i].step(hand.turn[i], dt, 0.35);
         }
         self.spin[2].step(hand.roll, dt, 0.35);
-        let part = 1.0 - (-dt / 0.05).exp();
+        let part = 1.0 - (-dt / 0.012).exp();
         let glance = [0, 1].map(|i| part * self.look[i] + 1.1 * self.spin[i].x * dt);
         self.look = self.look.map(|v| v * (1.0 - part));
         self.cam.glance(glance);

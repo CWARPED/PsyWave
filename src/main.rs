@@ -1,10 +1,12 @@
 //! PsyWave : fenêtre, clavier et assemblage des trois blocs (son, scène, rendu).
 // Pas de fenêtre de terminal derrière l'appli sous Windows.
 #![cfg_attr(windows, windows_subsystem = "windows")]
+mod gamepad;
 mod platform;
 mod ui;
 use psywave::analysis::{Analyzer, Features};
 use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
+use psywave::pad::Pad;
 use psywave::render::{Gpu, Renderer};
 use psywave::scene::{Director, Kind};
 use psywave::settings::{MAX_SPEED, Settings};
@@ -13,10 +15,10 @@ use std::io::Write;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
-use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event::{DeviceEvent, DeviceId, ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorGrabMode, Fullscreen, Window, WindowId};
 
 const HELP: &str = "PsyWave
   --fenetre          ouvre dans une fenêtre au lieu du plein écran
@@ -139,6 +141,12 @@ struct App {
     mouse: [f32; 2],
     /// Départ du glissement en cours.
     grab: Option<[f32; 2]>,
+    /// Souris prise pour regarder autour de soi, comme dans un jeu.
+    locked: bool,
+    focused: bool,
+    pads: gamepad::Pads,
+    /// Boutons de la manette à l'image précédente.
+    buttons: u32,
     stats: Stats,
     shots: u32,
     error: Option<String>,
@@ -254,6 +262,10 @@ impl App {
             arrows: [false; 4],
             mouse: [0.0; 2],
             grab: None,
+            locked: false,
+            focused: true,
+            pads: gamepad::Pads::new(),
+            buttons: 0,
             stats: Stats {
                 since: now, frames: 0, worst: 0.0, late: 0, lags: vec![], line: String::new(), file,
             },
@@ -323,6 +335,46 @@ impl App {
 
     fn say(&mut self, text: impl Into<String>) {
         self.note = (text.into(), Instant::now() + Duration::from_secs(2));
+    }
+
+    /// En vol 3D, la souris est cachée et prise ; ailleurs, elle est rendue.
+    fn hold_mouse(&mut self) {
+        let want = self.director.manual() && self.director.solid() && !self.panel && self.focused;
+        let Some(s) = &self.screen else { return };
+        if want == self.locked {
+            return;
+        }
+        if want {
+            let w = &s.window;
+            let done = w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
+            // Refusé (fenêtre pas encore active) : on réessaie à l'image suivante.
+            if done.is_err() {
+                return;
+            }
+            w.set_cursor_visible(false);
+        } else {
+            let _ = s.window.set_cursor_grab(CursorGrabMode::None);
+        }
+        self.cursor = !want;
+        self.locked = want;
+        self.grab = None;
+    }
+    fn gamepad(&mut self, el: &ActiveEventLoop) {
+        let r = self.pads.read();
+        if r.arrived {
+            self.note = ("Manette : manches  diriger     Y  contrôle manuel     A  plongée suivante     X  autre fractale".into(), Instant::now() + Duration::from_secs(5));
+        }
+        let pad = if self.focused { r.pad.tidy() } else { Pad::default() };
+        self.director.pad = pad;
+        for k in pad.orders(self.buttons) {
+            let key = match k {
+                " " => Key::Named(NamedKey::Space),
+                "Tab" => Key::Named(NamedKey::Tab),
+                c => Key::Character(c.into()),
+            };
+            self.key(&key, el);
+        }
+        self.buttons = pad.buttons;
     }
 
     fn manual(&mut self) {
@@ -510,7 +562,9 @@ impl App {
                 None => self.key(&Key::Character(k.into()), el),
             }
         }
+        self.gamepad(el);
         self.apply();
+        self.hold_mouse();
         let now = Instant::now();
         let real = (now - self.last).as_secs_f32();
         self.last = now;
@@ -538,6 +592,7 @@ impl App {
             let h = &mut self.director.hand;
             h.go = [on(3) - on(2), 0.0, on(0) - on(1)];
             h.turn = [right - left, up - down];
+            self.director.invert = self.settings.invert;
             h.roll = on(5) - on(4);
             if self.director.eye().is_some_and(|e| e.1) && self.note.1 < now {
                 self.say("R  retrouver la fractale");
@@ -727,7 +782,7 @@ impl App {
             (st.since, st.frames, st.worst, st.late) = (Instant::now(), 0, 0.0, 0);
             st.lags.clear();
         }
-        let show = self.panel || now < self.help_until;
+        let show = !self.locked && (self.panel || now < self.help_until);
         if show != self.cursor {
             self.cursor = show;
             window.set_cursor_visible(show);
@@ -755,7 +810,7 @@ impl App {
             let sound = format!("{name} : {state}");
             let text = if self.director.manual() {
                 let keys = if self.director.solid() {
-                    "Z S Q D  voler     Souris glissée ou flèches  regarder     A E  pencher\nMolette  vitesse     R  face à la fractale"
+                    "Z S Q D  voler     Souris ou flèches  regarder     A E  pencher\nMolette  vitesse     R  face à la fractale"
                 } else {
                     "Souris glissée ou flèches  se déplacer     Molette ou Z S  zoomer     A E  tourner\nR  retrouver du détail     N  nouveau départ"
                 };
@@ -874,6 +929,18 @@ impl ApplicationHandler for App {
         }
     }
 
+    fn device_event(&mut self, _: &ActiveEventLoop, _: DeviceId, event: DeviceEvent) {
+        if let DeviceEvent::MouseMotion { delta: (x, y) } = event
+            && self.locked
+        {
+            // Radians par point de souris, comme dans la plupart des jeux.
+            let k = 0.0022 * self.settings.mouse;
+            let up = if self.settings.invert { k } else { -k };
+            let d = &mut self.director.hand.drag;
+            *d = [d[0] + x as f32 * k, d[1] + y as f32 * up];
+        }
+    }
+
     fn window_event(&mut self, el: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         if let Some(s) = &mut self.screen {
             // Le clavier reste aux raccourcis : le panneau se pilote à la souris.
@@ -919,13 +986,16 @@ impl ApplicationHandler for App {
             {
                 self.key(&event.logical_key, el)
             }
+            WindowEvent::Focused(true) => self.focused = true,
             WindowEvent::Focused(false) => {
+                self.focused = false;
                 self.arrows = [false; 4];
                 self.flight = [false; 6];
                 self.grab = None;
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
                 let free = !self.panel
+                    && !self.locked
                     && self.screen.as_ref().is_some_and(|s| !s.egui.egui_ctx().is_pointer_over_egui());
                 self.grab = (state == ElementState::Pressed && free).then_some(self.mouse);
             }
@@ -937,6 +1007,7 @@ impl ApplicationHandler for App {
                 };
                 self.wheel(up.clamp(-2.0, 2.0));
             }
+            WindowEvent::CursorMoved { .. } if self.locked => {}
             WindowEvent::CursorMoved { position, .. } => {
                 let at = [position.x as f32, position.y as f32];
                 if let (true, Some(_), Some(s)) = (self.director.manual(), self.grab, &self.screen) {

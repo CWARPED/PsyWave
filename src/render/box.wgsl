@@ -12,11 +12,22 @@ fn de(p: vec3f) -> f32 {
     var near = free;
     let move_ = e;
     var dr = 1.0;
-    trap = vec4f(1e9);
+    var first = 0;
+    if (free) {
+        e = vec3f(dot(L.p[20].xyz, p), dot(L.p[21].xyz, p), dot(L.p[22].xyz, p));
+        dr = L.p[24].x;
+        first = i32(L.p[24].y);
+        near = dot(e, e) < 1e-2;
+        z = L.p[25].xyz + e;
+        trap = vec4f(0.0);
+        weight = 0.0;
+    }
+    if (!free) { trap = vec4f(1e9); }
+    var classic = vec4f(1e9);
     for (var i = 0; i < select(11, i32(L.p[19].x), free); i++) {
         if (near) {
-            let o = L.p[20 + 2 * i];
-            let g = L.p[21 + 2 * i];
+            let o = L.p[25 + 2 * i];
+            let g = L.p[26 + 2 * i];
             let side = select(vec3f(-1.0), vec3f(1.0), o.xyz >= vec3f(0.0));
             let out = g.xyz < vec3f(0.0);
             let beyond = side * e > g.xyz;
@@ -41,9 +52,10 @@ fn de(p: vec3f) -> f32 {
             e = scale * (f * k - base * (w * k * ka)) + move_;
             dr = dr * k * abs(scale) + 1.0;
             let folded = base + f;
-            if (i < 7) { trap = min(trap, vec4f(abs(folded) * 0.5, r2 * 0.6)); }
+            tint(folded, dr * SIZE);
+            if (i < 7) { classic = min(classic, vec4f(abs(folded * k * scale + q) * 0.5, r2 * 0.6)); }
             near = i + 1 < i32(L.p[19].w) && dot(e, e) < 1e-2;
-            if (i + 1 < i32(L.p[19].w)) { z = L.p[22 + 2 * i].xyz + e; } else { z = folded * k * scale + q; }
+            if (i + 1 < i32(L.p[19].w)) { z = L.p[27 + 2 * i].xyz + e; } else { z = folded * k * scale + q; }
             continue;
         }
         if (free && dot(z, z) > 1e4) { break; }
@@ -52,7 +64,12 @@ fn de(p: vec3f) -> f32 {
         let k = 1.0 / clamp(r2, inner, 1.0);
         z = z * k * scale + q;
         dr = dr * k * abs(scale) + 1.0;
-        if (i < 7) { trap = min(trap, vec4f(abs(z) * 0.5, r2 * 0.6)); }
+        if (free) {
+            tint(z / abs(scale), dr * SIZE);
+            if (i < 7) { classic = min(classic, vec4f(abs(z) * 0.5, r2 * 0.6)); }
+        }
+        else if (i < 7) { trap = min(trap, vec4f(abs(z) * 0.5, r2 * 0.6)); }
     }
+    if (free) { settle_tint(classic); }
     return 0.8 * (length(z) - (abs(scale) - 1.0)) / dr / SIZE;
 }

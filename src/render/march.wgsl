@@ -16,6 +16,12 @@ fn tint(p: vec3f, s: f32) {
     weight += w;
 }
 
+// Volumes à une seule échelle, en vol libre : leurs couleurs habituelles vues de loin,
+// celles des niveaux proches de la vue ensuite.
+fn settle_tint(classic: vec4f) {
+    trap = mix(trap / max(weight, 1e-6), classic, smoothstep(0.25, 0.8, L.p[8].w));
+}
+
 fn safe(v: vec3f) -> vec3f {
     let l = length(v);
     if (l > 1e-12) { return v / l; }

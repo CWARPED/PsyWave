@@ -12,6 +12,14 @@ fn de(p: vec3f) -> f32 {
     var dr = 1.0;
     var r = 0.0;
     trap = vec4f(1e9);
+    if (free) {
+        e = vec3f(dot(L.p[20].xyz, p), dot(L.p[21].xyz, p), dot(L.p[22].xyz, p));
+        z = L.p[25].xyz + e;
+        dr = L.p[24].x;
+        trap = vec4f(0.0);
+        weight = 0.0;
+    }
+    var classic = vec4f(1e9);
     for (var i = 0; i < select(8, i32(L.p[19].x), free); i++) {
         r = length(z);
         if (r > 2.0) { break; }
@@ -19,7 +27,7 @@ fn de(p: vec3f) -> f32 {
         let phi = atan2(z.y, z.x) * power + twist;
         let rp = pow(max(r, 1e-9), power - 1.0);
         dr = rp * power * dr + 1.0;
-        let j = 20 + 4 * i;
+        let j = 25 + 4 * i;
         near = near && i + 1 < i32(L.p[19].w) && dot(e, e) < L.p[j].w;
         if (near) {
             // `slope` couvre le tour, le second terme le déplacement du point de départ.
@@ -28,8 +36,9 @@ fn de(p: vec3f) -> f32 {
         } else {
             z = rp * r * vec3f(sin(theta) * cos(phi), sin(theta) * sin(phi), cos(theta)) + c;
         }
-        trap = min(trap, vec4f(abs(z), dot(z, z)));
+        if (free) { tint(z, dr); classic = min(classic, vec4f(abs(z), dot(z, z))); } else { trap = min(trap, vec4f(abs(z), dot(z, z))); }
     }
+    if (free) { settle_tint(classic); }
     return 0.5 * log(max(r, 1e-9)) * r / dr;
 }
 
