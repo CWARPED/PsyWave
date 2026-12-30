@@ -4,7 +4,7 @@
 mod platform;
 mod ui;
 use psywave::analysis::{Analyzer, Features};
-use psywave::audio::{Source, system::SystemAudio};
+use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
 use psywave::render::{Gpu, Quality, Renderer};
 use psywave::scene::{Director, Kind};
 use psywave::settings::Settings;
@@ -20,6 +20,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 const HELP: &str = "PsyWave
   --fenetre          ouvre dans une fenêtre au lieu du plein écran
   --3d               démarre en 3D
+  --micro            écoute le micro au lieu du son du PC
   --sortie NOM       écoute une sortie audio précise (Linux : pactl list short sinks)
   --graine N         rejoue le même enchaînement
 Essais :
@@ -32,6 +33,7 @@ Essais :
 struct Options {
     windowed: bool,
     solid: bool,
+    mic: bool,
     sink: Option<String>,
     seed: Option<u64>,
     secs: Option<f32>,
@@ -48,6 +50,7 @@ fn options() -> Result<Options, String> {
         match a.as_str() {
             "--fenetre" => o.windowed = true,
             "--3d" => o.solid = true,
+            "--micro" => o.mic = true,
             "--sortie" => o.sink = Some(val()?),
             "--graine" => o.seed = Some(val()?.parse().map_err(|_| "graine invalide")?),
             "--duree" => o.secs = Some(val()?.parse().map_err(|_| "durée invalide")?),
@@ -106,6 +109,9 @@ struct App {
     opt: Options,
     heard: Arc<Mutex<Heard>>,
     source: Option<SystemAudio>,
+    /// Ce que la source actuelle écoute.
+    input: Input,
+    mics: Mics,
     director: Director,
     screen: Option<Screen>,
     started: Instant,
@@ -128,30 +134,64 @@ struct App {
     error: Option<String>,
 }
 
+/// Liste des micros, relue en arrière-plan tant que l'onglet Son est ouvert.
+#[derive(Default)]
+struct Mics {
+    list: Arc<Mutex<Option<Vec<Mic>>>>,
+    asked: Option<Instant>,
+}
+impl Mics {
+    fn refresh(&mut self) {
+        if self.asked.is_some_and(|t| t.elapsed() < Duration::from_secs(2)) {
+            return;
+        }
+        self.asked = Some(Instant::now());
+        let list = self.list.clone();
+        std::thread::spawn(move || {
+            let found = system::microphones();
+            *list.lock().unwrap() = Some(found);
+        });
+    }
+}
+
+fn wanted_input(s: &Settings, opt: &Options) -> Input {
+    if s.mic {
+        Input::Mic((!s.mic_id.is_empty()).then(|| s.mic_id.clone()))
+    } else {
+        Input::Output(opt.sink.clone())
+    }
+}
+
+/// Démarre une écoute et son analyse, dans leur propre fil.
+fn listen(input: Input, before: &Features) -> (Option<SystemAudio>, Arc<Mutex<Heard>>) {
+    let now = Instant::now();
+    let mut analyzer = Analyzer::resume(before, input.is_mic());
+    let heard =
+        Arc::new(Mutex::new(Heard { features: analyzer.features(), onset_at: now, block_at: now }));
+    let shared = heard.clone();
+    let source = SystemAudio::start(
+        input,
+        Box::new(move |samples| {
+            let before = analyzer.features().onsets;
+            analyzer.push(samples, |_| {});
+            let features = analyzer.features();
+            let now = Instant::now();
+            let mut h = shared.lock().unwrap();
+            if features.onsets != before {
+                h.onset_at = now;
+            }
+            h.features = features;
+            h.block_at = now;
+        }),
+    )
+    .map_err(|e| log::error!("son : {e}"))
+    .ok();
+    (source, heard)
+}
+
 impl App {
     fn new(opt: Options) -> Self {
         let now = Instant::now();
-        let heard =
-            Arc::new(Mutex::new(Heard { features: Features::default(), onset_at: now, block_at: now }));
-        let shared = heard.clone();
-        let mut analyzer = Analyzer::new();
-        let source = SystemAudio::start(
-            opt.sink.clone(),
-            Box::new(move |samples| {
-                let before = analyzer.features().onsets;
-                analyzer.push(samples, |_| {});
-                let features = analyzer.features();
-                let now = Instant::now();
-                let mut h = shared.lock().unwrap();
-                if features.onsets != before {
-                    h.onset_at = now;
-                }
-                h.features = features;
-                h.block_at = now;
-            }),
-        )
-        .map_err(|e| log::error!("son du PC : {e}"))
-        .ok();
         let seed = opt.seed.unwrap_or_else(|| {
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -164,6 +204,9 @@ impl App {
         });
         let mut settings = Settings::load();
         settings.solid |= opt.solid;
+        settings.mic |= opt.mic;
+        let input = wanted_input(&settings, &opt);
+        let (source, heard) = listen(input.clone(), &Features::default());
         settings.fullscreen &= !opt.windowed;
         // On démarre par une fractale choisie dans le cycle.
         let choices: Vec<Kind> = settings.cycle.kinds(settings.solid).collect();
@@ -181,6 +224,8 @@ impl App {
             opt,
             heard,
             source,
+            input,
+            mics: Mics::default(),
             screen: None,
             started: now,
             last: now,
@@ -307,6 +352,18 @@ impl App {
         }
         self.settings.palette = self.director.palette_index();
         self.director.set_mode(self.settings.solid);
+        let input = wanted_input(&self.settings, &self.opt);
+        if input != self.input {
+            let before = self.heard.lock().unwrap().features;
+            let (source, heard) = listen(input.clone(), &before);
+            let old = std::mem::replace(&mut self.source, source);
+            // L'arrêt peut prendre une demi-seconde : jamais dans le fil de l'image.
+            std::thread::spawn(move || drop(old));
+            (self.input, self.heard) = (input, heard);
+        }
+        if self.panel && self.tab == ui::Tab::Sound {
+            self.mics.refresh();
+        }
         let s = &self.settings;
         let d = &mut self.director;
         d.cycle = s.cycle;
@@ -376,8 +433,14 @@ impl App {
         let heard = *self.heard.lock().unwrap();
         let mut features = heard.features;
         // Capture interrompue : on laisse la musique s'éteindre au lieu de figer.
-        if heard.block_at.elapsed() > Duration::from_millis(400) {
-            features = Features { onsets: features.onsets, surges: features.surges, ..Default::default() };
+        let alive = heard.block_at.elapsed() < Duration::from_millis(400);
+        if !alive {
+            features = Features {
+                onsets: features.onsets,
+                kicks: features.kicks,
+                surges: features.surges,
+                ..Default::default()
+            };
         }
         let view = self.director.update(dt, &features);
         let texts = self.texts(&features, now);
@@ -389,6 +452,11 @@ impl App {
             palette: self.director.palette_index(),
             scale: s.renderer.adapt.scale,
             refresh: s.refresh,
+            mics: self.mics.list.lock().unwrap().clone(),
+            alive,
+            level: features.level,
+            hears: features.presence > 0.5,
+            bpm: if features.tempo_conf > 0.4 { features.bpm } else { 0.0 },
         };
 
         use wgpu::CurrentSurfaceTexture as T;
@@ -539,11 +607,13 @@ impl App {
         let left = |t: Instant| (t.saturating_duration_since(now).as_secs_f32() / 0.6).min(1.0);
         let a = left(self.help_until);
         if a > 0.0 && !self.panel {
-            let sound = match &self.source {
-                None => "Son indisponible".into(),
-                Some(s) if f.presence > 0.5 => format!("{} : reçu", s.label()),
-                Some(s) => format!("{} : silence", s.label()),
+            let name = if self.input.is_mic() { "Micro" } else { "Son du PC" };
+            let state = match &self.source {
+                None => "indisponible",
+                Some(_) if f.presence > 0.5 => "reçu",
+                Some(_) => "silence",
             };
+            let sound = format!("{name} : {state}");
             v.push((
                 egui::Align2::CENTER_BOTTOM,
                 format!("M  réglages     Espace  autre fractale     Tab  2D / 3D     Échap  quitter\n{sound}"),

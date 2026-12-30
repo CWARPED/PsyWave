@@ -166,3 +166,56 @@ fn seuls_les_graves_declenchent_un_kick() {
     assert_eq!(ghosts, 0);
     assert!((30..=33).contains(&found) && late < 0.04);
 }
+
+/// Bruit de pièce : surtout grave et irrégulier, comme une ventilation.
+fn room(amp: f32, secs: f32) -> Vec<f32> {
+    let mut low = 0.0f32;
+    noise(1.0, secs)
+        .into_iter()
+        .map(|x| {
+            low += (x - low) * 0.012;
+            amp * (low * 11.0 + 0.15 * x)
+        })
+        .collect()
+}
+fn run_mic(x: &[f32]) -> Vec<Features> {
+    let mut a = Analyzer::resume(&Features::default(), true);
+    let mut v = vec![];
+    a.push(x, |f| v.push(*f));
+    v
+}
+
+#[test]
+fn micro_ignore_la_piece_mais_entend_la_musique() {
+    for amp in [0.0005, 0.003] {
+        let quiet = room(amp, 50.0);
+        let v = run_mic(&quiet);
+        let calm = &v[40..]; // dès les premiers instants
+        let on = calm.iter().filter(|f| f.presence > 0.3).count() as f32 / calm.len() as f32;
+        let ghosts = calm.last().unwrap().kicks - calm[0].kicks;
+        // Musique jouée dans la pièce à partir de 20 s, puis arrêtée à 40 s.
+        let k = kicks(120.0, amp * 25.0, 20.0);
+        let mix: Vec<f32> = quiet
+            .iter()
+            .enumerate()
+            .map(|(i, q)| q + i.checked_sub(960_000).and_then(|i| k.get(i)).unwrap_or(&0.0))
+            .collect();
+        let v = run_mic(&mix);
+        let at = |s: f32| v[(s / HOP_SECS) as usize];
+        let found = at(39.9).kicks - at(20.0).kicks;
+        println!(
+            "pièce {amp} : actif {:.0} %, kicks fantômes {ghosts} ; musique : {found}/40 kicks, {:.1} BPM, présence après arrêt {:.2}",
+            on * 100.0, at(39.0).bpm, at(48.0).presence
+        );
+        assert!(on < 0.02 && ghosts <= 1);
+        assert!((37..=42).contains(&found) && (at(39.0).bpm - 120.0).abs() < 1.5);
+        assert!(at(38.0).presence > 0.9 && at(48.0).presence < 0.05);
+    }
+}
+
+#[test]
+fn changer_de_source_ne_simule_ni_kick_ni_passage_fort() {
+    let before = Features { onsets: 41, kicks: 27, surges: 3, ..Default::default() };
+    let f = Analyzer::resume(&before, true).features();
+    assert_eq!((f.onsets, f.kicks, f.surges), (41, 27, 3));
+}

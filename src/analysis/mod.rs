@@ -42,6 +42,8 @@ pub struct Features {
     pub surges: u32,
     /// 0 = silence, 1 = musique présente.
     pub presence: f32,
+    /// Niveau brut reçu, sans correction de volume (1 = maximum).
+    pub level: f32,
     /// Numéro du bloc analysé.
     pub frame: u64,
 }
@@ -69,6 +71,37 @@ impl AutoLevel {
         // Le plancher ne compte qu'en partie : une note tenue reste visible.
         let lo = self.floor * 0.6;
         ((x - lo) / (self.peak - lo).max(1e-9)).clamp(0.0, 1.0)
+    }
+}
+
+/// Micro : un bruit de fond est toujours là. On apprend son niveau, et seul ce qui le
+/// dépasse nettement compte ; sinon le gain automatique en ferait de la musique.
+#[derive(Default)]
+struct NoiseGate {
+    envelope: f32,
+    noise: f32,
+    age: f32,
+    open: f32,
+}
+impl NoiseGate {
+    fn hears(&mut self, rms: f32) -> bool {
+        if rms < 1e-6 {
+            self.open -= HOP_SECS;
+            return self.open > 0.0; // micro coupé ou pas encore démarré
+        }
+        // Le tampon d'analyse se remplit encore : ce niveau-là serait trop bas.
+        if self.age < 0.15 {
+            (self.envelope, self.noise) = (rms, rms);
+        }
+        self.age += HOP_SECS;
+        follow(&mut self.envelope, rms, 0.04, 0.15);
+        // Descend vite au creux du son, remonte lentement : c'est le fond de la pièce.
+        let rise = 40.0 * (self.age / 8.0).clamp(0.03, 1.0);
+        follow(&mut self.noise, self.envelope, rise, 0.25);
+        // Au-delà de -40 dB, c'est forcément du son voulu.
+        let threshold = (self.noise * 2.5).clamp(1e-4, 0.01);
+        self.open = if self.envelope > threshold { 1.5 } else { self.open - HOP_SECS };
+        self.open > 0.0
     }
 }
 
@@ -101,6 +134,7 @@ pub struct Analyzer {
     surge_hold: f32,
     surge_armed: bool,
     silent_for: f32,
+    gate: Option<NoiseGate>,
     tempo: Tempo,
     out: Features,
 }
@@ -164,9 +198,19 @@ impl Analyzer {
             surge_hold: 0.0,
             surge_armed: true,
             silent_for: 10.0,
+            gate: None,
             tempo: Tempo::new(),
             out: Features { energy: 0.5, ..Default::default() },
         }
+    }
+
+    /// Nouvelle écoute après un changement de source. Les compteurs se poursuivent :
+    /// repartir de zéro passerait pour un kick ou un passage fort.
+    pub fn resume(before: &Features, mic: bool) -> Self {
+        let mut a = Self::new();
+        a.gate = mic.then(NoiseGate::default);
+        (a.out.onsets, a.out.kicks, a.out.surges) = (before.onsets, before.kicks, before.surges);
+        a
     }
 
     pub fn features(&self) -> Features {
@@ -219,7 +263,11 @@ impl Analyzer {
             self.loud = rms; // reprise après un silence : on repart du niveau présent
         }
         follow(&mut self.loud, rms, 0.05, 6.0);
-        let active = rms > 3e-5; // environ -90 dB : en dessous, silence
+        let active = match &mut self.gate {
+            Some(g) => g.hears(rms),
+            None => rms > 3e-5, // environ -90 dB : en dessous, silence
+        };
+        self.out.level = rms;
         self.silent_for = if active { 0.0 } else { self.silent_for + HOP_SECS };
         let o = &mut self.out;
         follow(&mut o.presence, active as u8 as f32, 0.15, 0.8);

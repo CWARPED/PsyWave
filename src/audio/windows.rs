@@ -1,11 +1,11 @@
-//! Son du PC en direct, via WASAPI : on écoute la sortie par défaut en « loopback ».
-use super::{SAMPLE_RATE, Sink, Source};
+//! Son du PC ou micro en direct, via WASAPI. Une sortie s'écoute en « loopback ».
+use super::{Input, Mic, SAMPLE_RATE, Sink};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use wasapi::{DeviceEnumerator, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
+use wasapi::{Device, DeviceEnumerator, DeviceState, Direction, SampleType, StreamMode, WasapiError, WaveFormat};
 
 pub struct SystemAudio {
     stop: Arc<AtomicBool>,
@@ -13,20 +13,19 @@ pub struct SystemAudio {
 }
 
 impl SystemAudio {
-    /// `target` : nom d'une sortie précise, ou `None` pour la sortie par défaut.
-    pub fn start(target: Option<String>, mut sink: Sink) -> std::io::Result<Self> {
+    pub fn start(input: Input, mut sink: Sink) -> std::io::Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new().name("audio".into()).spawn(move || {
             // COM doit rester ouvert tant que ce fil utilise WASAPI.
             let _com = match windows_core::init_mta() {
                 Ok(guard) => guard,
-                Err(e) => return log::error!("son du PC : {e}"),
+                Err(e) => return log::error!("son : {e}"),
             };
             while !stop2.load(Ordering::Relaxed) {
-                if let Err(e) = listen(target.as_deref(), &mut sink, &stop2) {
-                    log::warn!("son du PC interrompu : {e}");
-                    // Sortie débranchée ou occupée : on retente sans bloquer l'image.
+                if let Err(e) = listen(&input, &mut sink, &stop2) {
+                    log::warn!("son interrompu : {e}");
+                    // Appareil débranché ou occupé : on retente sans bloquer l'image.
                     std::thread::sleep(Duration::from_millis(500));
                 }
             }
@@ -35,13 +34,41 @@ impl SystemAudio {
     }
 }
 
-/// Écoute jusqu'à l'arrêt, ou rend la main quand la sortie par défaut change.
-fn listen(target: Option<&str>, sink: &mut Sink, stop: &AtomicBool) -> Result<(), WasapiError> {
-    let devices = DeviceEnumerator::new()?;
-    let device = match target {
-        Some(name) => devices.get_device_collection(Direction::Render)?.get_device_with_name(name)?,
-        None => devices.get_default_device(Direction::Render)?,
+/// L'appareil demandé s'il est branché, sinon celui par défaut.
+fn wanted(devices: &DeviceEnumerator, input: &Input) -> Result<Device, WasapiError> {
+    let side = if input.is_mic() { Direction::Capture } else { Direction::Render };
+    if let Some(id) = input.device()
+        && let Ok(d) = devices.get_device(id)
+        && d.get_direction() == side
+        && matches!(d.get_state(), Ok(DeviceState::Active))
+    {
+        return Ok(d);
+    }
+    devices.get_default_device(side)
+}
+
+/// Micros branchés. À appeler hors du fil de l'image.
+pub fn microphones() -> Vec<Mic> {
+    let list = || -> Result<Vec<Mic>, WasapiError> {
+        let _com = windows_core::init_mta()?;
+        let all = DeviceEnumerator::new()?.get_device_collection(Direction::Capture)?;
+        let mut found = vec![];
+        for i in 0..all.get_nbr_devices()? {
+            let d = all.get_device_at_index(i)?;
+            found.push(Mic { id: d.get_id()?, name: d.get_friendlyname()? });
+        }
+        Ok(found)
     };
+    list().unwrap_or_else(|e| {
+        log::warn!("liste des micros : {e}");
+        vec![]
+    })
+}
+
+/// Écoute jusqu'à l'arrêt, ou rend la main quand il faut changer d'appareil.
+fn listen(input: &Input, sink: &mut Sink, stop: &AtomicBool) -> Result<(), WasapiError> {
+    let devices = DeviceEnumerator::new()?;
+    let device = wanted(&devices, input)?;
     let id = device.get_id()?;
     let mut client = device.get_iaudioclient()?;
     let format = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE as usize, 2, None);
@@ -75,21 +102,15 @@ fn listen(target: Option<&str>, sink: &mut Sink, stop: &AtomicBool) -> Result<()
             fed = Instant::now();
             sink(&mono);
         }
-        if target.is_none() && checked.elapsed() > Duration::from_secs(1) {
+        if checked.elapsed() > Duration::from_secs(1) {
             checked = Instant::now();
-            if devices.get_default_device(Direction::Render)?.get_id()? != id {
+            if wanted(&devices, input)?.get_id()? != id {
                 return Ok(());
             }
         }
         std::thread::sleep(Duration::from_millis(4));
     }
     client.stop_stream()
-}
-
-impl Source for SystemAudio {
-    fn label(&self) -> &str {
-        "Son du PC"
-    }
 }
 
 impl Drop for SystemAudio {

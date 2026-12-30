@@ -7,10 +7,29 @@ pub mod system;
 
 pub const SAMPLE_RATE: u32 = 48_000;
 
+/// Ce qu'on écoute. Le texte désigne un appareil précis ; `None` = celui par défaut.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Input {
+    /// Ce que joue le PC.
+    Output(Option<String>),
+    Mic(Option<String>),
+}
+impl Input {
+    pub fn is_mic(&self) -> bool {
+        matches!(self, Input::Mic(_))
+    }
+    fn device(&self) -> Option<&str> {
+        let (Input::Output(d) | Input::Mic(d)) = self;
+        d.as_deref()
+    }
+}
+
+/// Un micro branché : identifiant du système et nom lisible.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mic {
+    pub id: String,
+    pub name: String,
+}
+
 /// Reçoit les échantillons mono, dans le fil d'exécution de la source.
 pub type Sink = Box<dyn FnMut(&[f32]) + Send>;
-
-/// Une source active ; elle s'arrête quand on la libère.
-pub trait Source: Send {
-    fn label(&self) -> &str;
-}

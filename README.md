@@ -7,7 +7,7 @@ Des fractales 2D et 3D en mouvement continu, pilotées par la musique qui joue s
 - **2D** : Mandelbrot, Julia, Navire en feu, Tricorne, avec zoom profond.
 - **3D en survol** : Mandelbulb, Mandelbox, Julia 3D.
 - **3D à zoom sans fin** : Éponge, Cristal, Octaèdre, Icosaèdre, Dodécaèdre, Flocon, Arbre, Hybride, Bulles, Grottes.
-- Le kick et la basse donnent le mouvement. Aucun réglage audio : l'appli écoute la sortie son du PC.
+- Le kick et la basse donnent le mouvement. L'appli écoute le son du PC sans réglage, ou un micro au choix.
 
 > **Épilepsie photosensible** : PsyWave affiche des images en mouvement et des variations de lumière.
 > Les flashs sont limités et un mode doux existe (touche D), sans garantie médicale.
@@ -27,7 +27,7 @@ Il faut une carte graphique compatible Vulkan avec un pilote à jour. Sous Linux
 
 ## Utiliser
 
-Lancez votre musique, puis PsyWave. Bougez la souris ou appuyez sur **M** pour les réglages : fractales du cycle, temps entre les changements, couleurs, qualité d'image.
+Lancez votre musique, puis PsyWave. Bougez la souris ou appuyez sur **M** pour les réglages : fractales du cycle, temps entre les changements, couleurs, qualité d'image, source du son (PC ou micro).
 
 Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
 
@@ -41,7 +41,7 @@ Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%AP
 
 ## Organisation
 
-- `src/audio` : la sortie son du PC, via PipeWire (Linux) ou WASAPI (Windows).
+- `src/audio` : le son du PC ou un micro, via PipeWire (Linux) ou WASAPI (Windows).
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
 - `src/render` : carte graphique uniquement (WGSL).

@@ -24,6 +24,10 @@ pub struct Settings {
     pub brightness: f32,
     pub fullscreen: bool,
     pub stats: bool,
+    /// Écouter un micro plutôt que le son du PC.
+    pub mic: bool,
+    /// Identifiant du micro choisi ; vide = celui par défaut.
+    pub mic_id: String,
 }
 
 impl Default for Settings {
@@ -45,6 +49,8 @@ impl Default for Settings {
             brightness: 1.0,
             fullscreen: true,
             stats: false,
+            mic: false,
+            mic_id: String::new(),
         }
     }
 }
@@ -107,6 +113,8 @@ impl Settings {
         put("luminosite", self.brightness.to_string());
         put("plein_ecran", self.fullscreen.to_string());
         put("mesures", self.stats.to_string());
+        put("micro", self.mic.to_string());
+        put("micro_appareil", self.mic_id.clone());
         t
     }
 
@@ -155,6 +163,8 @@ impl Settings {
                 "luminosite" => num(v, &mut s.brightness, 0.6, 1.4),
                 "plein_ecran" => flag(v, &mut s.fullscreen),
                 "mesures" => flag(v, &mut s.stats),
+                "micro" => flag(v, &mut s.mic),
+                "micro_appareil" => s.mic_id = v.into(),
                 _ => {}
             }
         }
@@ -176,6 +186,8 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.cycle.period = 42.0;
     s.cycle.auto = false;
     s.brightness = 1.15;
+    s.mic = true;
+    s.mic_id = "{0.0.1.00000000}.{a=b}".into();
     assert_eq!(Settings::parse(&s.to_text()), s);
     // Fichier abîmé : rien ne casse, les valeurs restent dans leurs bornes.
     let bad = Settings::parse("palette = 99\nluminosite = NaN\nhalo = 50\n???\nfractales_exclues = Mandelbrot Julia Ship Tricorn");

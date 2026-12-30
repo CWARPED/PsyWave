@@ -1,6 +1,6 @@
 //! Retard de capture : on écrit un clic vers une sortie virtuelle et on chronomètre
 //! son arrivée dans PsyWave. Usage : latence <nom de la sortie virtuelle>
-use psywave::{analysis::Analyzer, audio::system::SystemAudio};
+use psywave::{analysis::Analyzer, audio::{Input, system::SystemAudio}};
 use std::{io::Write, os::fd::AsRawFd, sync::mpsc, time::{Duration, Instant}};
 fn main() {
     let target = std::env::args().nth(1).expect("nom de la sortie");
@@ -9,7 +9,7 @@ fn main() {
     let mut an = Analyzer::new();
     let mut prev = 0;
     let mut last = Instant::now();
-    let _src = SystemAudio::start(Some(target.clone()), Box::new(move |s| {
+    let _src = SystemAudio::start(Input::Output(Some(target.clone())), Box::new(move |s| {
         let now = Instant::now();
         let _ = gtx.send((now - last, s.len()));
         last = now;

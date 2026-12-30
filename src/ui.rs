@@ -1,5 +1,6 @@
 //! Panneau de réglages. Il modifie seulement `Settings` et renvoie les demandes.
 use egui::{Align2, Color32, RichText, Ui, vec2};
+use psywave::audio::Mic;
 use psywave::scene::{Kind, palette::PALETTES};
 use psywave::settings::Settings;
 
@@ -9,6 +10,7 @@ pub enum Tab {
     Fractals,
     Colors,
     Image,
+    Sound,
 }
 
 /// Ce que le panneau doit savoir de l'appli.
@@ -19,6 +21,14 @@ pub struct Now {
     /// Résolution calculée en ce moment (part de celle de l'écran).
     pub scale: f32,
     pub refresh: f32,
+    /// `None` : liste pas encore lue.
+    pub mics: Option<Vec<Mic>>,
+    /// La source envoie bien quelque chose, même du silence.
+    pub alive: bool,
+    pub level: f32,
+    pub hears: bool,
+    /// 0 = inconnu.
+    pub bpm: f32,
 }
 
 #[derive(Default)]
@@ -72,13 +82,15 @@ pub fn panel(ctx: &egui::Context, s: &mut Settings, tab: &mut Tab, now: &Now) ->
             .show(ui, |ui| {
                 ui.set_width(330.0);
                 ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 3.0;
+                    ui.spacing_mut().button_padding.x = 8.0;
                     for (t, name) in
-                        [(Tab::Fractals, "Fractales"), (Tab::Colors, "Couleurs"), (Tab::Image, "Image")]
+                        [(Tab::Fractals, "Fractales"), (Tab::Colors, "Couleurs"), (Tab::Image, "Image"), (Tab::Sound, "Son")]
                     {
                         ui.selectable_value(tab, t, RichText::new(name).size(16.0));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        asked.close = ui.button("Fermer").clicked();
+                        asked.close = ui.button(RichText::new("×").size(18.0)).on_hover_text("Fermer").clicked();
                     });
                 });
                 ui.separator();
@@ -90,6 +102,7 @@ pub fn panel(ctx: &egui::Context, s: &mut Settings, tab: &mut Tab, now: &Now) ->
                         Tab::Fractals => fractals(ui, s, now, &mut asked),
                         Tab::Colors => colors(ui, s, now),
                         Tab::Image => image(ui, s, now),
+                        Tab::Sound => sound(ui, s, now),
                     }
                 });
             });
@@ -242,4 +255,46 @@ fn image(ui: &mut Ui, s: &mut Settings, now: &Now) {
         (s.auto_scale, s.scale, s.fps_limit) = (d.auto_scale, d.scale, d.fps_limit);
         (s.detail, s.shadows, s.glow, s.brightness) = (d.detail, d.shadows, d.glow, d.brightness);
     }
+}
+
+fn sound(ui: &mut Ui, s: &mut Settings, now: &Now) {
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut s.mic, false, "  Son du PC  ");
+        ui.selectable_value(&mut s.mic, true, "  Micro  ");
+    });
+    if s.mic {
+        let mics = now.mics.as_deref().unwrap_or_default();
+        let mut choice = |ui: &mut Ui, id: &str, name: &str| {
+            // Un nom très long est coupé plutôt que d'élargir le panneau.
+            let on = s.mic_id == id;
+            let b = egui::Button::selectable(on, name).truncate();
+            if ui.add(b).clicked() {
+                s.mic_id = id.into();
+            }
+        };
+        choice(ui, "", "Micro par défaut");
+        for m in mics {
+            choice(ui, &m.id, &m.name);
+        }
+        if now.mics.as_ref().is_some_and(Vec::is_empty) {
+            ui.weak("Aucun micro trouvé.");
+        } else if now.mics.is_some() && !s.mic_id.is_empty() && mics.iter().all(|m| m.id != s.mic_id) {
+            ui.weak("Micro choisi débranché : celui par défaut le remplace.");
+        }
+    }
+    ui.separator();
+    // Niveau brut, de -60 dB à 0.
+    let db = 20.0 * now.level.max(1e-6).log10();
+    let fill = if now.alive { ((db + 60.0) / 60.0).clamp(0.0, 1.0) } else { 0.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(326.0, 12.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 4.0, Color32::from_gray(45));
+    let full = egui::Rect::from_min_size(rect.min, vec2(rect.width() * fill, rect.height()));
+    ui.painter().rect_filled(full, 4.0, if now.hears { ACCENT } else { Color32::from_gray(110) });
+    ui.weak(match (now.alive, now.hears, now.bpm > 0.0) {
+        (false, ..) => "Aucun son reçu".into(),
+        (_, false, _) if s.mic => "En attente de musique".into(),
+        (_, false, _) => "Silence".into(),
+        (_, _, true) => format!("Son reçu, {:.0} BPM", now.bpm),
+        _ => "Son reçu".into(),
+    });
 }
