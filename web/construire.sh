@@ -3,7 +3,7 @@
 # Il faut : rustup target add wasm32-unknown-unknown, et wasm-bindgen-cli (même version que Cargo.lock).
 set -euo pipefail
 cd "$(dirname "$0")/.."
-PORT=${PORT:-8080}
+PORT=${PORT:-8790}
 export RUSTFLAGS="--remap-path-prefix=$HOME=/build --remap-path-prefix=$(realpath "$HOME")=/build --remap-path-prefix=$PWD=/psywave"
 cargo build --locked --profile web -p psywave-web --target wasm32-unknown-unknown
 rm -rf web/dist; mkdir -p web/dist
