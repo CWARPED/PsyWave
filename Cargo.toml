@@ -4,7 +4,7 @@ default-members = ["."]
 
 [package]
 name = "psywave"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Fractales 2D et 3D pilotées par la musique"
 license = "AGPL-3.0-only"
