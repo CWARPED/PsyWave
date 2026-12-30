@@ -35,7 +35,76 @@ fn sky(dir: vec3f) -> vec3f {
     return base + palette(L.color.x + 0.3 * h) * 0.035 * sway * (1.0 + 1.5 * L.music.x);
 }
 
-@fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+// Éclaireur : un rayon pour 8 x 8 pixels, assez large pour les couvrir tous. Il s'arrête
+// avant la première matière ; chaque pixel repart de là au lieu de traverser le vide.
+@group(0) @binding(2) var scout: texture_2d<f32>;
+const TILE: f32 = 8.0;
+
+@fragment fn ahead(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+    let aspect = L.res.x * L.res.w;
+    let uv = (frag.xy * TILE * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
+    let ro = L.p[0].xyz;
+    let fov = L.p[1].w;
+    let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
+    let dive = L.p[3].w > 0.5;
+    // Demi-diagonale du bloc, plus le décalage d'un pixel entre deux images.
+    let wide = fov * 2.0 * L.res.w * (0.71 * TILE + 1.0);
+    var t = select(max(length(ro) - sqrt(BOUND), 0.0), 0.0, dive);
+    let t_max = select(length(ro) + sqrt(BOUND), 9.0, dive);
+    var halo = 1e4;
+    for (var i = 0; i < 120; i++) {
+        fine = 6.0 / (wide * max(t, 0.02) * L.p[8].w);
+        let dist = map(rd * t);
+        halo = min(halo, dist / max(t, 1e-3));
+        let gain = dist - 1.25 * wide * t;
+        if (gain < 0.25 * wide * t) { break; }
+        t += gain;
+        if (t > t_max) { break; }
+    }
+    return vec4f(t * 0.998, halo, 0.0, 1.0);
+}
+
+struct Ray {
+    ro: vec3f,
+    rd: vec3f,
+    uv: vec2f,
+    /// Taille d'un pixel à distance 1.
+    cone: f32,
+};
+fn ray(px: vec2f) -> Ray {
+    let uv = ((px + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(L.res.x * L.res.w, -1.0);
+    let fov = L.p[1].w;
+    let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
+    return Ray(L.p[0].xyz, rd, uv, fov * 2.0 * L.res.w);
+}
+fn sunlight() -> vec3f {
+    // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
+    let la = L.jitter.z * 0.07;
+    let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
+    return select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), L.p[3].w > 0.5);
+}
+fn facing(p: vec3f, rd: vec3f, eps: f32) -> vec3f {
+    var n: vec3f;
+    if (SHEET) {
+        // Paroi sans épaisseur : on mesure devant elle, jamais à cheval sur ses deux faces.
+        n = normal(p - rd * eps * 2.0, eps);
+        n = normal(p + n * eps * 2.5, eps);
+    } else {
+        n = normal(p, eps);
+    }
+    return n;
+}
+/// Pixel lu ce tour-ci dans chaque carré de 2 x 2 : les quatre passent à tour de rôle.
+fn turn_of() -> vec2i {
+    let k = u32((L.jitter.x + 0.5) * 4.0);
+    return vec2i(vec2u(k >> 1u, (k >> 1u) ^ (k & 1u)));
+}
+@group(0) @binding(3) var depth: texture_2d<f32>;
+@group(0) @binding(4) var shade: texture_2d<f32>;
+
+// Premier passage : distance jusqu'à la surface (en deux moitiés, pour garder la précision),
+// pas parcourus et halo. Distance négative : rien de touché.
+@fragment fn trace(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     let uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
     let dive = L.p[3].w > 0.5;
@@ -44,20 +113,31 @@ fn sky(dir: vec3f) -> vec3f {
     let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
     let cone = fov * 2.0 * L.res.w; // taille d'un pixel à distance 1
 
-    let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
-    let sky_dir = select(rd, rd * cam, dive);
-
     // Sphère englobante : rien à calculer dehors.
     let bd = dot(ro, rd);
     let disc = bd * bd - dot(ro, ro) + BOUND;
-    let far = 40.0 * L.p[8].w;
-    if (!dive && (disc < 0.0 || (-bd + sqrt(max(disc, 0.0))) < 0.0)) { return vec4f(sky(sky_dir), far); }
+    if (!dive && (disc < 0.0 || (-bd + sqrt(max(disc, 0.0))) < 0.0)) { return vec4f(-1.0, 0.0, 0.0, 1e4); }
     var t = select(max(-bd - sqrt(max(disc, 0.0)), 0.0), 0.0, dive);
     let t_max = select(-bd + sqrt(max(disc, 0.0)), 9.0, dive);
 
+    let tile = frag.xy / TILE;
+    let start = textureLoad(scout, vec2i(tile), 0);
+    t = max(t, start.x);
+    // Halo déjà croisé, sans bord visible entre deux blocs.
+    let corner = floor(tile - 0.5);
+    let f = tile - 0.5 - corner;
+    let top = vec2i(ceil(L.res.xy / TILE)) - 1;
+    var past = 0.0;
+    for (var k = 0; k < 4; k++) {
+        let o = vec2i(k & 1, k >> 1u);
+        let w = select(1.0 - f, f, o == vec2i(1));
+        past += w.x * w.y * textureLoad(scout, clamp(vec2i(corner) + o, vec2i(0), top), 0).y;
+    }
     var hit = false;
-    var steps = 0.0;
-    var halo = 1e9;
+    // Pas faits près de la matière seulement : les autres dépendent du bloc.
+    let close = cone * TILE;
+    var steps = 10.0;
+    var halo = past;
     for (var i = 0; i < 160; i++) {
         // Agrandissement au-delà duquel un détail tient dans moins d'un pixel.
         fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
@@ -67,38 +147,33 @@ fn sky(dir: vec3f) -> vec3f {
         if (dist < limit) { hit = true; break; }
         t += dist;
         // Le dernier pas compte peu à peu : un compte entier dessinerait des arcs.
-        steps += clamp(dist / max(limit, 1e-9) - 1.0, 0.0, 1.0);
+        steps += clamp(dist / max(limit, 1e-9) - 1.0, 0.0, 1.0) * (1.0 - smoothstep(0.4, 0.9, dist / (close * t)));
         if (t > t_max) { break; }
     }
-    let glow_col = mix(L.glow.rgb, palette(L.color.x + 0.5), 0.5);
-    if (!hit) {
-        var col = sky(sky_dir);
-        col += glow_col * exp(-halo * 150.0) * select(smoothstep(0.0, 0.25, disc), 0.5, dive) * (0.06 + 0.28 * L.music.x);
-        return vec4f(col, far);
-    }
+    if (!hit) { return vec4f(-1.0, 0.0, steps, min(halo, 1e4)); }
+    let high = unpack2x16float(pack2x16float(vec2f(t, 0.0))).x;
+    return vec4f(high, t - high, steps, min(halo, 1e4));
+}
 
-    let p = rd * t;
-    let eps = cone * t;
-    painting = true;
-    _ = map(p);
-    painting = false;
-    let tr = trap;
-    var n: vec3f;
-    if (SHEET) {
-        // Paroi sans épaisseur : on mesure devant elle, jamais à cheval sur ses deux faces.
-        n = normal(p - rd * eps * 2.0, eps);
-        n = normal(p + n * eps * 2.5, eps);
-    } else {
-        n = normal(p, eps);
-    }
-    // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
-    let la = L.jitter.z * 0.07;
-    let sun = select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), dive);
+// Deuxième passage, à demi-résolution : ombre portée et creux.
+@fragment fn dim(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+    let at = min(vec2i(frag.xy) * 2 + turn_of(), vec2i(L.res.xy) - 1);
+    let far = textureLoad(depth, at, 0);
+    if (far.x < 0.0) { return vec4f(1.0, 0.0, -1.0, 1.0); }
+    let t = far.x + far.y;
+    let r = ray(vec2f(at) + 0.5);
+    let eps = r.cone * t;
+    let p = r.rd * t;
+    fine = 1.2 * L.color.z / (r.cone * max(t, 0.02) * L.p[8].w);
+    let n = facing(p, r.rd, eps);
+    let sun = sunlight();
     fine *= 0.25; // ombres et creux : un relief plus grossier suffit
     var shadow = 1.0;
     var s = eps * 4.0;
     // Ombres désactivées : une pénombre moyenne garde le relief lisible.
     if (L.color.w < 0.5) { shadow = 0.7; s = 9.0; }
+    // Face à l'opposé de la lumière : noire de toute façon.
+    if (dot(n, sun) <= 0.0) { shadow = 0.0; s = 9.0; }
     // Pas un peu différents à chaque pixel et à chaque image : le lissage efface les paliers.
     let grain = fract(52.982919 * fract(dot(frag.xy + 37.0 * L.jitter.xy, vec2f(0.06711056, 0.00583715))));
     s *= 1.0 + grain;
@@ -118,6 +193,56 @@ fn sky(dir: vec3f) -> vec3f {
         ao += w * max(h - 2.0 * map(p + n * h), 0.0) / h;
         w *= 0.6;
     }
+    return vec4f(shadow, ao, far.x, 1.0);
+}
+
+// Dernier passage : couleurs et lumière.
+@fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
+    let r = ray(frag.xy);
+    let rd = r.rd;
+    let dive = L.p[3].w > 0.5;
+    let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
+    let sky_dir = select(rd, rd * cam, dive);
+    let bd = dot(r.ro, rd);
+    let disc = bd * bd - dot(r.ro, r.ro) + BOUND;
+    let far = 40.0;
+    let at = vec2i(frag.xy);
+    let found = textureLoad(depth, at, 0);
+    let t = found.x + found.y;
+    let steps = found.z;
+    let halo = found.w;
+    let hit = found.x >= 0.0;
+    let cone = r.cone;
+    let glow_col = mix(L.glow.rgb, palette(L.color.x + 0.5), 0.5);
+    if (!hit) {
+        var col = sky(sky_dir);
+        col += glow_col * exp(-halo * 150.0) * select(smoothstep(0.0, 0.25, disc), 0.5, dive) * (0.06 + 0.28 * L.music.x);
+        return vec4f(col, far);
+    }
+
+    let p = rd * t;
+    let eps = cone * t;
+    fine = 1.2 * L.color.z / (cone * max(t, 0.02) * L.p[8].w);
+    painting = true;
+    _ = map(p);
+    painting = false;
+    let tr = trap;
+    let n = facing(p, rd, eps);
+    let sun = sunlight();
+    // Ombre et creux : les quatre voisins calculés, pondérés selon qu'ils sont sur la même surface.
+    let pos = (vec2f(at) - vec2f(turn_of())) * 0.5;
+    let corner = floor(pos);
+    let f = pos - corner;
+    let top = (vec2i(L.res.xy) + 1) / 2 - 1;
+    var sum = vec3f(0.0);
+    for (var k = 0; k < 4; k++) {
+        let o = vec2i(k & 1, k >> 1u);
+        let v = textureLoad(shade, clamp(vec2i(corner) + o, vec2i(0), top), 0);
+        let w = select(1.0 - f, f, o == vec2i(1)) + 0.02;
+        sum += vec3f(v.xy, 1.0) * (w.x * w.y * exp(-min(abs(v.z - t) / (0.008 * t), 12.0)));
+    }
+    let shadow = sum.x / sum.z;
+    var ao = sum.y / sum.z;
     // Jamais tout à fait noir : le fond des creux garde une lueur.
     ao = mix(0.22, 1.0, clamp(1.0 - 0.55 * ao, 0.0, 1.0)) * exp(-steps * 0.006);
 
@@ -146,5 +271,5 @@ fn sky(dir: vec3f) -> vec3f {
     // Profondeur : les lointains se fondent dans le ciel.
     let fog = 1.0 - exp(-select(0.16, 0.10, dive) * t * t);
     col = mix(col, sky(sky_dir) * select(1.6, 1.0, dive), fog);
-    return vec4f(max(col, vec3f(0.0)), t * L.p[8].w);
+    return vec4f(max(col, vec3f(0.0)), t);
 }

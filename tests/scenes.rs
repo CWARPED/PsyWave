@@ -1,6 +1,7 @@
 //! Trajets 2D et caméras 3D, contrôlés sans carte graphique.
 use psywave::analysis::Features;
 use psywave::scene::folds::{Fold, Trip};
+use psywave::scene::free::Hand;
 use psywave::scene::infinite::Dive;
 use psywave::scene::trips::TRIPS;
 use psywave::scene::orbit::{self, Orbiter, Pilot, Shape};
@@ -20,10 +21,10 @@ fn chaque_formule_trouve_des_destinations() {
 
 /// Pilote brutal : change de direction au hasard, à la vitesse la plus haute.
 /// `None` : personne ne pilote.
-struct Hand(Option<(Rng, [Spring; 2], [f32; 2])>);
-impl Hand {
+struct Shaky(Option<(Rng, [Spring; 2], [f32; 2])>);
+impl Shaky {
     fn new(on: bool, seed: u64) -> Self {
-        Hand(on.then(|| (Rng::new(seed), [Spring::at(0.0); 2], [0.0; 2])))
+        Shaky(on.then(|| (Rng::new(seed), [Spring::at(0.0); 2], [0.0; 2])))
     }
     fn step(&mut self, i: usize) -> Pilot {
         let Some((rng, s, want)) = &mut self.0 else { return Pilot::default() };
@@ -61,7 +62,7 @@ fn survol_jamais_dans_la_matiere_ni_saccade() {
         for piloted in [false, true] {
         let (mut low, mut turn, mut jolt) = (f32::MAX, 0.0f32, 0.0f32);
         for s in 0..4 {
-            let mut hand = Hand::new(piloted, s + 1);
+            let mut hand = Shaky::new(piloted, s + 1);
             let mut b = Orbiter::new(shape, s as f32 / 4.0);
             let mut prev = b.cam;
             let mut last: Option<orbit::V3> = None;
@@ -102,7 +103,7 @@ fn check(n: usize, trip: Trip) -> Option<String> {
     let mut count = [[0u32; 2]; 2];
     let minutes = std::env::var("MINUTES").map_or(2, |m| m.parse().unwrap());
     for s in 0..4 {
-        let mut hand = Hand::new(s >= 2, s);
+        let mut hand = Shaky::new(s >= 2, s);
         let mut d = Dive::new(trip, &mut Rng::new(s + 1))?;
         rough(minutes, |i, drive, deform| {
             let old = d.laps;
@@ -361,5 +362,102 @@ fn les_plongees_ne_se_repetent_pas_et_se_rejouent() {
     for old in seen.iter().rev().take(5) {
         assert!(d.dive_back());
         assert_eq!(settle(&mut d), *old);
+    }
+}
+
+/// Vol libre brutal dans chaque volume : jamais dans la matière, jamais bloqué, ni valeur folle.
+#[test]
+fn vol_libre_hors_de_la_matiere() {
+    let jobs: Vec<_> = Kind::ALL.into_iter().filter(|k| k.solid()).map(|kind| std::thread::spawn(move || {
+        let mut line = String::new();
+        for seed in 1..4 {
+            let mut d = Director::starting(seed, kind);
+            let f = Features::default();
+            d.update(1.0 / 60.0, &f);
+            d.set_manual(true);
+            d.hand.speed = 2.5;
+            let mut rng = Rng::new(seed);
+            let (mut low, mut deep) = (f32::MAX, f64::MAX);
+            for i in 0..60 * 120 {
+                if i % 45 == 0 {
+                    let mut r = || rng.below(3) as f32 - 1.0;
+                    d.hand.go = [r(), r(), if r() < 0.0 { -1.0 } else { 1.0 }];
+                    (d.hand.turn, d.hand.roll) = ([r(), r()], r());
+                }
+                d.hand.drag = [0.02 * (rng.unit() - 0.5), 0.0];
+                let v = d.update(1.0 / 60.0, &f);
+                let p = &v.layers.iter().flatten().next().unwrap().params;
+                assert!(p.iter().flatten().all(|v| v.is_finite()), "{kind:?}");
+                let c = d.clearance().unwrap();
+                low = low.min(c / d.radius().unwrap() as f32);
+                deep = deep.min(d.radius().unwrap());
+                assert!(c > 0.0, "{kind:?} : dans la matière");
+            }
+            // Jamais coincé : une des six directions mène toujours ailleurs.
+            let room = f64::from(d.clearance().unwrap());
+            let mut best = 0.0f64;
+            for k in 0..6 {
+                let from = d.eye().unwrap().0;
+                d.hand = Hand { speed: 2.5, ..Default::default() };
+                d.hand.go[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
+                for _ in 0..90 {
+                    d.update(1.0 / 60.0, &f);
+                }
+                let to = d.eye().unwrap().0;
+                best = best.max((0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt() / room);
+            }
+            assert!(best > 0.5, "{kind:?} : coincé ({best:.2})");
+            // Et l'on retrouve toujours la forme.
+            d.hand = Hand { face: true, ..Default::default() };
+            for _ in 0..240 {
+                d.update(1.0 / 60.0, &f);
+            }
+            assert!(!d.eye().unwrap().1, "{kind:?} : forme hors de vue");
+            line += &format!(" | dégagement mini {low:.3}, échelle mini {deep:.1e}");
+            assert!(d.remaining().is_none());
+        }
+        println!("{kind:?}{line}");
+    })).collect();
+    jobs.into_iter().for_each(|j| j.join().unwrap());
+}
+
+/// En 2D : zoom, déplacement et rotation sans saut de l'image, même en changeant de référence.
+#[test]
+fn carte_libre_sans_saut() {
+    for kind in [Kind::Mandelbrot, Kind::Julia, Kind::Ship, Kind::Tricorn] {
+        let mut d = Director::starting(3, kind);
+        let f = Features::default();
+        d.update(1.0 / 60.0, &f);
+        d.set_manual(true);
+        let (mut rng, mut jump, mut worst) = (Rng::new(2), 0.0f32, 0.0f32);
+        let mut deep = f64::MAX;
+        for i in 0..60 * 90 {
+            if i % 60 == 0 {
+                let mut r = || rng.below(3) as f32 - 1.0;
+                (d.hand.go, d.hand.roll) = ([r(), 0.0, if i < 3000 { 1.0 } else { r() }], r());
+            }
+            let t = std::time::Instant::now();
+            let v = d.update(1.0 / 60.0, &f);
+            worst = worst.max(t.elapsed().as_secs_f32() * 1e3);
+            let p = &v.layers.iter().flatten().next().unwrap().params;
+            assert!(p.iter().flatten().all(|v| v.is_finite()));
+            // Déplacement du centre de l'image depuis la précédente.
+            let (k, s, o) = (p[4], p[5], [p[4][2], p[4][3]]);
+            let c = [s[2] * k[0] - s[3] * k[1] - o[0], s[2] * k[1] + s[3] * k[0] - o[1]];
+            jump = jump.max(c[0].hypot(c[1]));
+            deep = deep.min(d.radius().unwrap());
+        }
+        // Zoom à l'aveugle dans le vide : R ramène au détail.
+        d.hand = Hand { go: [0.4, 0.0, 1.0], speed: 1.0, ..Default::default() };
+        for _ in 0..60 * 60 {
+            d.update(1.0 / 60.0, &f);
+        }
+        d.hand = Hand { face: true, speed: 1.0, ..Default::default() };
+        for _ in 0..60 * 15 {
+            d.update(1.0 / 60.0, &f);
+        }
+        assert!(!d.eye().unwrap().1, "{kind:?} : toujours vide");
+        println!("{kind:?} : pas maximal {jump:.3}, rayon mini {deep:.1e}, image la plus longue {worst:.1} ms");
+        assert!(jump < 0.06 && deep < 1e-12);
     }
 }

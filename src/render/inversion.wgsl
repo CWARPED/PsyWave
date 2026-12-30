@@ -1,5 +1,5 @@
 // Formes à inversions, zoom sans fin. Doit rester identique à `scene/folds.rs`.
-// Près du point fixe, on suit seulement l'écart à sa trajectoire (p[10..15]) : le 32 bits
+// Près du point fixe, on suit seulement l'écart à sa trajectoire (p[16..]) : le 32 bits
 // garde alors tous ses chiffres.
 const BOUND: f32 = 0.0;
 
@@ -14,15 +14,15 @@ fn de(x0: vec3f) -> f32 {
     let cycle = i32(L.p[9].y);
     let size = vec3f(L.p[10].w, L.p[11].w, L.p[12].w);
     var x = x0;
-    var p = L.p[10].xyz + x;
+    var p = L.p[16].xyz + x;
     var s = 1.0;
     var near = true;
     var d = 1e9;
     trap = vec4f(0.0);
     weight = 1e-4;
-    for (var i = 0; i < 40; i++) {
-        let stop = L.p[10 + i % cycle].xyz;
-        if (near && dot(x, x) > 9e-4) {
+    for (var i = 0; i < 40 + i32(L.p[9].z * L.p[9].y); i++) {
+        let stop = L.p[16 + i % cycle].xyz;
+        if (near && dot(x, x) > L.p[16 + i % cycle].w) {
             near = false;
             p = stop + x;
         }

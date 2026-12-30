@@ -100,8 +100,11 @@ fn has_buffers(device: &wgpu::Device) -> bool {
 struct Slot {
     uniform: wgpu::Buffer,
     orbit: Orbit,
-    scene_bg: [wgpu::BindGroup; 2],
+    /// Pour le rendu final, puis pour chaque passage préparatoire.
+    scene_bg: [wgpu::BindGroup; 4],
     raw: wgpu::TextureView,
+    /// Résultats des passages préparatoires, et pixels couverts par un point.
+    prep: [(wgpu::TextureView, f32); 3],
     hist: [wgpu::TextureView; 2],
     resolve_bg: [wgpu::BindGroup; 2],
     serial: u64,
@@ -163,6 +166,8 @@ pub struct Renderer {
     resolve_layout: wgpu::BindGroupLayout,
     post_layout: wgpu::BindGroupLayout,
     scenes: [wgpu::RenderPipeline; 13],
+    /// Passages préparatoires de chaque volume (éclaireur, distance, ombres), à partir de 1.
+    before: Vec<[wgpu::RenderPipeline; 3]>,
     resolve: wgpu::RenderPipeline,
     blend: wgpu::RenderPipeline,
     down: wgpu::RenderPipeline,
@@ -183,6 +188,9 @@ pub struct Renderer {
     /// Temps de calcul de la carte graphique pour la dernière image mesurée.
     pub gpu_ms: f32,
 }
+
+/// Côté d'un bloc de l'éclaireur, en pixels (`march.wgsl`).
+const TILE: f32 = 8.0;
 
 fn program(k: Kind) -> usize {
     match k {
@@ -262,7 +270,7 @@ impl Renderer {
             }
         };
         let storage = wgpu::BindGroupLayoutEntry { ty: trajectory, ..uniform(1) };
-        let scene_layout = layout("scene", &[uniform(0), storage]);
+        let scene_layout = layout("scene", &[uniform(0), storage, tex(2), tex(3), tex(4)]);
         let resolve_layout = layout("lissage", &[uniform(0), tex(1), tex(2), samp(3)]);
         let post_layout = layout("finition", &[uniform(0), tex(1), tex(2), tex(3), samp(4)]);
 
@@ -304,9 +312,12 @@ impl Renderer {
         let scene = |label, src: &str| {
             pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR)
         };
+        let before = std::cell::RefCell::new(vec![]);
         let solid = |label, de: &str| {
             let sheet = label == "grottes";
-            scene(label, &format!("const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")))
+            let m = module(label, format!("{common}const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\n{de}{}", include_str!("march.wgsl")));
+            before.borrow_mut().push(["ahead", "trace", "dim"].map(|e| pipeline(label, &scene_layout, &m, e, HDR)));
+            pipeline(label, &scene_layout, &m, "fs", HDR)
         };
         let fold = |n: i32| {
             solid("repliée", &format!("const FOLD: i32 = {n};\n{}", include_str!("kifs.wgsl")))
@@ -376,6 +387,7 @@ impl Renderer {
                 inversion(true),
                 inversion(false),
             ],
+            before: before.into_inner(),
             resolve: pipeline("lissage", &resolve_layout, &res, "fs", HDR),
             blend: pipeline("fondu", &post_layout, &post_m, "blend", HDR),
             down: pipeline("halo-", &post_layout, &post_m, "down", HDR),
@@ -476,9 +488,19 @@ impl Renderer {
             });
             started = true;
             {
+                let which = program(l.kind);
+                let mut stamp = stamp;
+                for i in 0..if which > 0 { 3 } else { 0 } {
+                    let (to, block) = &slot.prep[i];
+                    let mut p = begin(&mut enc, to, stamp.take());
+                    p.set_viewport(0.0, 0.0, (rw / block).ceil(), (rh / block).ceil(), 0.0, 1.0);
+                    p.set_pipeline(&self.before[which - 1][i]);
+                    p.set_bind_group(0, &slot.scene_bg[1 + i], &[]);
+                    p.draw(0..3, 0..1);
+                }
                 let mut p = begin(&mut enc, &slot.raw, stamp);
                 p.set_viewport(0.0, 0.0, rw, rh, 0.0, 1.0);
-                p.set_pipeline(&self.scenes[program(l.kind)]);
+                p.set_pipeline(&self.scenes[which]);
                 p.set_bind_group(0, &slot.scene_bg[0], &[]);
                 p.draw(0..3, 0..1);
             }
@@ -737,6 +759,8 @@ impl Targets {
                 Orbit::Buffer(_) => None,
             };
             let raw = texture("scene", size);
+            let prep = [TILE, 1.0, 2.0].map(|b| (texture("préparation", size.map(|v| v.div_ceil(b as u32))), b));
+            let none = texture("vide", [1, 1]);
             let hist = [texture("historique", size), texture("historique", size)];
             let u = || uniform.as_entire_binding();
             let path = || match (&orbit, &orbit_view) {
@@ -744,15 +768,20 @@ impl Targets {
                 (Orbit::Buffer(b), _) => b.as_entire_binding(),
                 _ => unreachable!(),
             };
-            let bg = || group(scene, &[u(), path()]);
+            // Un passage ne peut pas relire ce qu'il écrit : il ne voit que les précédents.
+            let bg = |seen: usize| {
+                let t = |i: usize| Tex(if i < seen { &prep[i].0 } else { &none });
+                group(scene, &[u(), path(), t(0), t(1), t(2)])
+            };
             // L'image n écrit dans hist[n%2] et relit l'autre.
             let r = |old: usize| group(resolve, &[u(), Tex(&raw), Tex(&hist[old]), Sampler(sampler)]);
             Slot {
-                scene_bg: [bg(), bg()],
+                scene_bg: [bg(3), bg(0), bg(1), bg(2)],
                 resolve_bg: [r(1), r(0)],
                 uniform,
                 orbit,
                 raw,
+                prep,
                 hist,
                 serial: 0,
                 plan: 0,

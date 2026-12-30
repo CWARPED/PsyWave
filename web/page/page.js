@@ -194,14 +194,44 @@ function vitesse(pas) {
 const FLECHES = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
 const tenues = new Set();
 let saisie = null;
+// Touches de vol par leur place : Z S Q D A E sur un clavier français.
+const VOL = ['KeyW', 'KeyS', 'KeyA', 'KeyD', 'KeyQ', 'KeyE'];
+const libreEcran = (e) => !e.ctrlKey && !e.altKey && !e.metaKey && !e.target.matches?.('input, select, audio');
+function manuel() {
+  app.set_manual(!app.manual());
+  lacher();
+  $('b-manuel').setAttribute('aria-pressed', app.manual());
+  if (!app.manual()) return dire('Plongée automatique');
+  $('panneau').hidden = true;
+  dire(app.solid()
+    ? 'Z S Q D voler · souris glissée ou flèches regarder · A E pencher · molette vitesse · R face à la fractale · V quitter'
+    : 'Souris glissée ou flèches se déplacer · molette ou Z S zoomer · A E tourner · R retrouver du détail · N nouveau départ · V quitter', 8);
+}
+function molette(crans, e) {
+  if (!app.manual()) return vitesse(crans * 0.1);
+  if (app.solid()) return dire(`Vitesse : ${Math.round(app.hurry(crans) * 100)} %`);
+  const h = innerHeight / 2;
+  app.zoom(crans, e?.clientX === undefined ? 0 : (e.clientX - innerWidth / 2) / h, e?.clientY === undefined ? 0 : (h - e.clientY) / h);
+}
 function orienter(e) {
   if (!app) return;
   const borne = (v) => Math.min(1, Math.max(-1, v));
+  if (app.manual()) {
+    if (saisie && e?.clientX !== undefined) {
+      const h = innerHeight / 2;
+      app.drag((e.clientX - saisie[0]) / h, (saisie[1] - e.clientY) / h);
+      saisie = [e.clientX, e.clientY];
+      return;
+    }
+    const t = (k) => +tenues.has(k);
+    const [z, s, q, d, a, r] = VOL.map(t);
+    return app.fly(d - q, z - s, t('ArrowRight') - t('ArrowLeft'), t('ArrowUp') - t('ArrowDown'), r - a);
+  }
   if (saisie && e?.clientX !== undefined) {
     const k = 4 / innerHeight;
     return app.steer(borne((e.clientX - saisie[0]) * k), borne((saisie[1] - e.clientY) * k));
   }
-  const d = [...tenues].map((f) => FLECHES[f]);
+  const d = [...tenues].map((f) => FLECHES[f] ?? [0, 0]);
   app.steer(borne(d.reduce((s, v) => s + v[0], 0)), borne(d.reduce((s, v) => s + v[1], 0)));
 }
 const lacher = () => { saisie = null; tenues.clear(); orienter(); };
@@ -212,7 +242,7 @@ addEventListener('keydown', (e) => {
   tenues.add(e.key);
   orienter();
 });
-addEventListener('keyup', (e) => { if (tenues.delete(e.key)) orienter(); });
+addEventListener('keyup', (e) => { if (tenues.delete(e.key) | tenues.delete(e.code)) orienter(); });
 addEventListener('blur', lacher);
 canvas.addEventListener('pointerdown', (e) => {
   if (e.button !== 0) return;
@@ -224,7 +254,7 @@ canvas.addEventListener('pointerup', lacher);
 canvas.addEventListener('pointercancel', lacher);
 canvas.addEventListener('wheel', (e) => {
   e.preventDefault();
-  if (app) vitesse(-Math.sign(e.deltaY) * Math.min(0.1, Math.abs(e.deltaY) / 600));
+  if (app) molette(-Math.sign(e.deltaY) * Math.min(1, Math.abs(e.deltaY) / 60), e);
 }, { passive: false });
 
 // ---------- commandes
@@ -232,9 +262,11 @@ const actions = {
   ' ': () => dire(app.next()),
   n: () => { app.dive_again(); dire('Plongée suivante'); },
   b: () => dire(app.dive_back() ? 'Plongée précédente' : 'Pas de plongée précédente'),
-  '+': () => vitesse(0.25),
-  '=': () => vitesse(0.25),
-  '-': () => vitesse(-0.25),
+  v: manuel,
+  r: () => app.manual() && app.face(),
+  '+': () => molette(2),
+  '=': () => molette(2),
+  '-': () => molette(-2),
   Tab: () => { app.set_solid(!app.solid()); dire(app.solid() ? 'Mode 3D' : 'Mode 2D'); },
   p: () => { regler({ palette: (Number(lire(app.settings()).palette) + 1) % palettes().length }); dire('Palette : ' + palettes()[reglages.palette]); },
   c: () => bascule('couleurs_evolutives', 'Couleurs évolutives', 'Couleurs fixes'),
@@ -243,18 +275,23 @@ const actions = {
   i: () => ($('mesures').hidden = !$('mesures').hidden),
   m: () => { $('panneau').hidden = !$('panneau').hidden; reglages = lire(app.settings()); montrer(); reveil(); },
   s: () => { $('accueil').hidden = !$('accueil').hidden; $('barre').hidden = false; reveil(); },
-  Escape: () => ($('panneau').hidden = true),
-  h: () => dire('Espace autre fractale · N / B plongée suivante / précédente · flèches ou souris orienter · molette vitesse · Tab 2D/3D · M réglages · S son · P palette · C couleurs · D doux · F plein écran · I mesures', 7),
+  Escape: () => { if (!$('panneau').hidden) $('panneau').hidden = true; else if (app.manual()) manuel(); },
+  h: () => dire('Espace autre fractale · N / B plongée suivante / précédente · flèches ou souris orienter · molette vitesse · V contrôle manuel · Tab 2D/3D · M réglages · S son · P palette · C couleurs · D doux · F plein écran · I mesures', 7),
 };
 addEventListener('keydown', (e) => {
   if (!app || e.repeat || e.ctrlKey || e.altKey || e.metaKey) return;
+  if (app.manual() && VOL.includes(e.code) && libreEcran(e)) {
+    e.preventDefault();
+    tenues.add(e.code);
+    return orienter();
+  }
   // Tab et Espace servent d'abord à parcourir l'accueil et le panneau ouverts.
   const libre = $('accueil').hidden && $('panneau').hidden;
   if (!libre && (e.key === 'Tab' || e.key === ' ')) return;
   const a = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
   if (a) { e.preventDefault(); a(); }
 });
-const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-avant': 'b', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
+const boutons = { 'b-son': 's', 'b-mode': 'Tab', 'b-suite': 'n', 'b-avant': 'b', 'b-manuel': 'v', 'b-reglages': 'm', 'b-fermer': 'm', 'b-plein': 'f' };
 for (const [id, touche] of Object.entries(boutons)) $(id).onclick = (e) => { actions[touche](); e.currentTarget.blur(); };
 canvas.addEventListener('pointerdown', () => ($('panneau').hidden = true));
 
@@ -330,6 +367,7 @@ async function demarrer() {
     if (now - derniere > 500) {
       derniere = now;
       $('echelle').textContent = reglages.resolution_auto === 'true' ? `${Math.round(app.scale() * 100)} %` : '';
+      if (app.lost() && $('message').hidden) dire('R  retrouver la fractale');
       if (!$('mesures').hidden) $('mesures').textContent = app.stats();
     }
   };

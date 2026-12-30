@@ -39,7 +39,7 @@ Start your music, then PsyWave. Move the mouse and click **Réglages**, or press
 - **Image**: resolution, 3D detail, glow, brightness, contrast, saturation, full screen
 - **Son**: PC audio (*Son du PC*) or microphone (*Micro*)
 
-Tab 2D/3D · Space next fractal · N / B next / previous dive in the same fractal · arrows or mouse drag steer the dive · wheel or + / − speed · P palette · C evolving colors · D soft mode · F full screen · I stats · H help · Esc quit
+Tab 2D/3D · Space next fractal · N / B next / previous dive in the same fractal · arrows or mouse drag steer the dive · wheel or + / − speed · V manual control (WASD fly, mouse look, Q / E roll, R face the fractal) · P palette · C evolving colors · D soft mode · F full screen · I stats · H help · Esc quit
 
 Settings are stored in `~/.config/psywave/reglages.txt` (Linux) or `%APPDATA%\PsyWave\reglages.txt` (Windows).
 

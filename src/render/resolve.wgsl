@@ -25,7 +25,7 @@ fn previous(uv: vec2f, depth: f32) -> vec2f {
     } else {
         let fov = L.p[1].w;
         let rd = normalize(L.p[3].xyz + fov * (s.x * L.p[1].xyz + s.y * L.p[2].xyz));
-        let w = L.p[0].xyz + rd * depth - L.p[4].xyz;
+        let w = L.p[0].xyz + rd * depth * L.p[8].w - L.p[4].xyz;
         let z = max(dot(w, L.p[7].xyz), 1e-4) * fov;
         o = vec2f(dot(w, L.p[5].xyz), dot(w, L.p[6].xyz)) / z;
     }

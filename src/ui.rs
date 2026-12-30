@@ -18,6 +18,8 @@ pub enum Tab {
 pub struct Now {
     pub kind: Kind,
     pub remaining: Option<f32>,
+    /// L'utilisateur tient les commandes.
+    pub manual: bool,
     pub palette: usize,
     /// Résolution calculée en ce moment (part de celle de l'écran).
     pub scale: f32,
@@ -42,6 +44,8 @@ pub struct Asked {
     pub again: bool,
     /// Retour à la plongée d'avant.
     pub back: bool,
+    /// Prendre ou rendre les commandes.
+    pub manual: bool,
     pub close: bool,
     pub update: Option<Step>,
 }
@@ -240,6 +244,8 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
     });
     slide(ui, "Vitesse", &mut s.speed, 0.0..=MAX_SPEED, 0.05, percent);
     ui.weak("Orienter : flèches, ou glisser la souris.");
+    let text = if now.manual { "Revenir à l'automatique  (V)" } else { "Contrôle manuel  (V)" };
+    asked.manual = ui.button(text).clicked();
     ui.separator();
     ui.checkbox(&mut s.cycle.auto, "Changer automatiquement");
     ui.add_enabled_ui(s.cycle.auto, |ui| {

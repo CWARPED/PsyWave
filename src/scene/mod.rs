@@ -5,14 +5,16 @@ pub mod dd;
 mod diag;
 pub mod flight;
 pub mod folds;
+pub mod free;
 pub mod infinite;
 pub mod orbit;
 pub mod palette;
 pub mod trips;
 
 use crate::analysis::Features;
-use flight::{END_RADIUS, FORMULAS, Formula, Plan};
-use folds::{Fold, MAX_CYCLE};
+use flight::{END_RADIUS, FORMULAS, Plan};
+use folds::Fold;
+use free::{Body, Fly, Hand, Map};
 use infinite::Dive;
 use orbit::{Orbiter, Pilot, Shape};
 use palette::{PALETTES, Palette};
@@ -75,6 +77,9 @@ enum Scene {
     Flight(Flight),
     Orbit { orbiter: Box<Orbiter>, prev: orbit::Camera },
     Dive(Box<Dive>),
+    /// Contrôle manuel, 3D et 2D.
+    Fly(Box<Fly>),
+    Map(Box<Map>),
 }
 
 /// De quoi refaire une plongée déjà vue.
@@ -95,7 +100,9 @@ struct Layer {
     color: f32,
 }
 
-pub const PARAMS: usize = 10 + MAX_CYCLE;
+/// Début, dans les paramètres, des repères de trajectoire.
+pub const STOPS: usize = 16;
+pub const PARAMS: usize = STOPS + free::TRACK;
 
 /// Ce que le rendu doit dessiner pour une image d'une couche.
 pub struct LayerView {
@@ -247,6 +254,10 @@ pub struct Director {
     pace: Spring,
     /// Direction et vitesse demandées par l'utilisateur.
     pub pilot: Pilot,
+    /// Commandes du contrôle manuel, et s'il est actif.
+    pub hand: Hand,
+    manual: bool,
+    maps: u64,
     solid: bool,
     recent: Vec<Kind>,
     plans: Vec<Receiver<Plan>>,
@@ -331,6 +342,9 @@ impl Director {
             steer: [Spring::at(0.0); 2],
             pace: Spring::at(1.0),
             pilot: Pilot::default(),
+            hand: Hand { speed: 1.0, ..Default::default() },
+            manual: false,
+            maps: 0,
             solid: first.solid(),
             recent: vec![first],
             plans,
@@ -438,6 +452,8 @@ impl Director {
     pub fn radius(&self) -> Option<f64> {
         match &self.layer()?.scene {
             Scene::Flight(f) => Some(f.log_radius.exp()),
+            Scene::Map(m) => Some(m.log_radius.exp()),
+            Scene::Fly(f) => Some(f.unit),
             _ => None,
         }
     }
@@ -445,6 +461,7 @@ impl Director {
         match &self.layer()?.scene {
             Scene::Orbit { orbiter, .. } => Some(orbiter.clearance),
             Scene::Dive(d) => Some(d.clearance),
+            Scene::Fly(f) => Some(f.clearance as f32),
             _ => None,
         }
     }
@@ -496,6 +513,49 @@ impl Director {
         (self.again, self.replay) = (true, Some(route));
         true
     }
+    /// Prend ou rend les commandes. On part de la vue en cours ; en les rendant, une nouvelle
+    /// plongée arrive en fondu.
+    pub fn set_manual(&mut self, on: bool) {
+        if on == self.manual {
+            return;
+        }
+        self.manual = on;
+        self.hand = Hand { speed: 1.0, ..Default::default() };
+        if !on && self.pending.is_none() {
+            self.dive_again();
+        }
+    }
+    /// Position libre, et vrai si l'on ne voit plus que du vide.
+    pub fn eye(&self) -> Option<([f64; 3], bool)> {
+        match &self.layer()?.scene {
+            Scene::Fly(f) => Some((f.at, f.lost > 1.5)),
+            Scene::Map(m) => Some(([0.0; 3], m.lost > 0.5)),
+            _ => None,
+        }
+    }
+    pub fn manual(&self) -> bool {
+        self.manual
+    }
+    /// Transforme la scène visible en scène libre, à l'endroit exact où elle en est.
+    fn release(&mut self) {
+        let i = if self.transition.is_some() { 1 - self.current } else { self.current };
+        let Some(l) = &mut self.layers[i] else { return };
+        let wide = |a: orbit::V3| a.map(f64::from);
+        let next = match &l.scene {
+            Scene::Flight(f) => Scene::Map(Box::new(Map::new(f.plan.clone(), f.log_radius, f.angle, l.shift))),
+            Scene::Orbit { orbiter: o, .. } => {
+                let body = Body::Orbit(o.shape, o.power, o.twist);
+                Scene::Fly(Box::new(Fly::new(body, wide(o.cam.pos), o.cam, 1.0)))
+            }
+            Scene::Dive(d) => {
+                let (c, x) = (wide(d.anchor.center), wide(d.cam.pos));
+                let at = [c[0] + x[0], c[1] + x[1], c[2] + x[2]];
+                Scene::Fly(Box::new(Fly::new(Body::Fold(d.shape), at, d.cam, f64::from(d.r))))
+            }
+            _ => return,
+        };
+        l.scene = next;
+    }
     /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
     pub fn set_mode(&mut self, solid: bool) {
         if solid != self.solid {
@@ -509,7 +569,7 @@ impl Director {
     }
     /// Secondes avant le prochain changement prévu.
     pub fn remaining(&self) -> Option<f32> {
-        (self.cycle.auto && self.cycle.kinds(self.solid).any(|k| k != self.kind()))
+        (self.cycle.auto && !self.manual && self.cycle.kinds(self.solid).any(|k| k != self.kind()))
             .then(|| (self.cycle.period - self.stay).max(0.0))
     }
 
@@ -534,6 +594,11 @@ impl Director {
         }
         self.ring[0] += dt * 1.5;
 
+        if self.manual {
+            self.release();
+            self.pilot.steer = [0.0; 2];
+            self.stay = 0.0;
+        }
         // Mouvement du pilote adouci ; pas de changement automatique pendant qu'il pilote.
         for (s, want) in self.steer.iter_mut().zip(self.pilot.steer) {
             s.step(want.clamp(-1.0, 1.0), dt, STEER_TIME);
@@ -562,7 +627,15 @@ impl Director {
         }
 
         let (drive, swell, bass) = (self.drive.x, self.swell.x, self.bass.x);
-        for l in self.layers.iter_mut().flatten() {
+        // Seule la scène qui reste obéit ; celle qui s'efface finit sur son élan.
+        let hand = Hand { drag: [0.0; 2], zoom: 0.0, face: false, ..self.hand };
+        let mut hands = [Hand::default(); 2];
+        if self.manual {
+            hands[if self.transition.is_some() { 1 - self.current } else { self.current }] = self.hand;
+        }
+        self.hand = hand;
+        for (l, hand) in self.layers.iter_mut().zip(&hands) {
+            let Some(l) = l else { continue };
             l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
             match &mut l.scene {
                 Scene::Flight(s) => {
@@ -573,6 +646,8 @@ impl Director {
                 }
                 Scene::Orbit { orbiter, .. } => orbiter.update(dt, drive, swell, &pilot),
                 Scene::Dive(d) => d.update(dt, 0.13 + 0.40 * drive, 0.05 + 0.05 * swell, &pilot),
+                Scene::Fly(f) => f.update(dt, hand),
+                Scene::Map(m) => m.update(dt, hand, &mut self.maps),
             }
         }
 
@@ -654,6 +729,18 @@ impl Director {
     }
 }
 
+/// Réglages d'une forme repliée ou inversée, pour le rendu.
+fn shape_rows(s: &folds::Shape, p: &mut [[f32; 4]]) {
+    for i in 0..3 {
+        p[10 + i] = if s.fold.inversive() {
+            [0.0, 0.0, 0.0, s.offset[i]]
+        } else {
+            [s.rot[i][0], s.rot[i][1], s.rot[i][2], s.shift[i]]
+        };
+    }
+    p[13][0] = s.offset[0];
+}
+
 struct Look {
     warp: f32,
     phase: f32,
@@ -690,18 +777,12 @@ impl Layer {
                 let (dr, da) = ((lr - s.prev.0).exp() as f32, s.angle - s.prev.1);
                 s.prev = (lr, s.angle);
                 let v = |a: [f64; 2], b: [f64; 2]| [a[0] as f32, a[1] as f32, b[0] as f32, b[1] as f32];
-                let kind = match s.plan.formula {
-                    Formula::Mandelbrot => 0.0,
-                    Formula::Julia(_) => 1.0,
-                    Formula::Ship => 2.0,
-                    Formula::Tricorn => 3.0,
-                };
                 p[0] = [radius as f32, s.angle.cos(), s.angle.sin(), look.warp];
                 p[1] = [level.max_iter, s.plan.orbit.len() as f32, skip.n as f32, look.phase];
                 p[2] = v(skip.a, skip.b);
                 p[3] = v(skip.c, [level.lo as f64, level.hi as f64]);
                 p[4] = [dr * da.cos(), dr * da.sin(), self.shift[0], self.shift[1]];
-                p[5] = [s.plan.rebase as f32, kind, look.shift[0], look.shift[1]];
+                p[5] = [s.plan.rebase as f32, s.plan.formula.code() as f32, look.shift[0], look.shift[1]];
                 self.shift = look.shift;
                 plan = Some(s.plan.clone());
             }
@@ -720,19 +801,15 @@ impl Layer {
                 let a = &d.anchor;
                 p[8] = e(a.center, d.r);
                 p[9] = [d.shape.scale, a.cycle as f32, 0.0, 0.0];
-                if d.trip.fold.inversive() {
-                    for (row, stop) in p[10..].iter_mut().zip(a.stops) {
-                        *row = e(stop, 0.0);
-                    }
-                    for i in 0..3 {
-                        p[10 + i][3] = d.shape.offset[i];
-                    }
-                } else {
-                    for i in 0..3 {
-                        p[10 + i] = e(d.shape.rot[i], d.shape.shift[i]);
-                    }
-                    p[13][0] = d.shape.offset[0];
+                shape_rows(&d.shape, &mut p);
+                for (row, stop) in p[STOPS..].iter_mut().zip(a.stops) {
+                    *row = e(stop, 9e-4);
                 }
+            }
+            Scene::Fly(f) => f.fill(&mut p, 0.72 * (1.0 - 0.8 * look.pulse)),
+            Scene::Map(m) => {
+                m.fill(&mut p, look.warp, look.phase, look.pulse);
+                plan = Some(m.plan.clone());
             }
         }
         LayerView {

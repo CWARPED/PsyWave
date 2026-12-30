@@ -241,6 +241,41 @@ impl App {
     pub fn steer(&mut self, x: f32, y: f32) {
         self.director.pilot.steer = [x, y];
     }
+    /// Prend ou rend les commandes.
+    pub fn set_manual(&mut self, on: bool) {
+        self.director.set_manual(on);
+    }
+    pub fn manual(&self) -> bool {
+        self.director.manual()
+    }
+    /// Touches de vol, de -1 à 1.
+    pub fn fly(&mut self, side: f32, ahead: f32, x: f32, y: f32, roll: f32) {
+        let h = &mut self.director.hand;
+        (h.go, h.turn, h.roll) = ([side, 0.0, ahead], [x, y], roll);
+    }
+    /// Glissement sur l'image, en demi-hauteurs d'écran, vers la droite et le haut.
+    pub fn drag(&mut self, x: f32, y: f32) {
+        let d = &mut self.director.hand.drag;
+        *d = [d[0] + x, d[1] + y];
+    }
+    /// Zoom d'une carte 2D sur un point de l'écran.
+    pub fn zoom(&mut self, notches: f32, x: f32, y: f32) {
+        self.director.hand.zoom += notches;
+        self.director.hand.aim = [x, y];
+    }
+    /// Change la vitesse de vol ; renvoie la nouvelle.
+    pub fn hurry(&mut self, notches: f32) -> f32 {
+        let h = &mut self.director.hand;
+        h.speed = (h.speed * 1.15f32.powf(notches)).clamp(0.1, 4.0);
+        h.speed
+    }
+    pub fn face(&mut self) {
+        self.director.hand.face = true;
+    }
+    /// Vrai si l'on ne voit plus que du vide.
+    pub fn lost(&self) -> bool {
+        self.director.eye().is_some_and(|e| e.1)
+    }
     /// Résolution calculée en ce moment, de 0 à 1.
     pub fn scale(&self) -> f32 {
         self.renderer.adapt.scale

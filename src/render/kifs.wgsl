@@ -52,15 +52,40 @@ fn de(x: vec3f) -> f32 {
     var s = 1.0;
     trap = vec4f(0.0);
     weight = 1e-4;
+    var start = 0;
+    var near = false;
+    var e = x;
+    if (L.p[9].z > 0.5) {
+        // Vol libre : on part du palier le plus profond encore valable à cet endroit.
+        near = FOLD == 5;
+        if (near) { p = L.p[16].xyz + x; }
+        let r2 = dot(x, x);
+        for (var l = 16; l < 16 + 4 * i32(L.p[9].y) && !near; l += 4) {
+            if (r2 < L.p[l + 3].x) {
+                p = vec3f(dot(L.p[l].xyz, x) + L.p[l].w, dot(L.p[l + 1].xyz, x) + L.p[l + 1].w, dot(L.p[l + 2].xyz, x) + L.p[l + 2].w);
+                s = L.p[l + 3].y;
+                start = i32(L.p[l + 3].z);
+                break;
+            }
+        }
+    }
     var d = 0.0;
     if (FOLD == 5) { d = trunk(p, scale); }
     // Rayon qui contient toutes les branches restantes.
     let crown = 1.0 / (1.0 - 1.0 / scale) + 0.4;
-    for (var i = 0; i < 40; i++) {
+    for (var i = start; i < start + 40 + i32(L.p[9].z * L.p[9].y); i++) {
+        // Arbre en vol libre : on suit l'écart à la caméra tant que rien ne les sépare.
+        if (FOLD == 5 && near) {
+            let o = L.p[16 + i];
+            near = dot(e, e) < o.w;
+            let m = select(vec3f(-1.0), vec3f(1.0), vec3f(o.x, 1.0, o.z) >= vec3f(0.0)) * e;
+            e = scale * vec3f(dot(L.p[10].xyz, m), dot(L.p[11].xyz, m), dot(L.p[12].xyz, m));
+        }
         p = folded(p, i);
         let q = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p));
         p = q - shift;
         if ((FOLD == 0 || (FOLD == 6 && (i & 1) == 0)) && q.z < 0.5 * shift.z) { p.z = q.z; }
+        if (FOLD == 5 && near) { p = L.p[17 + i].xyz + e; }
         s *= scale;
         tint(p, s);
         if (FOLD == 5) { d = blend(d, trunk(p, scale) / s, 0.10 / s); }

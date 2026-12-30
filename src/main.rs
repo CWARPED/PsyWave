@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::keyboard::{Key, NamedKey};
+use winit::keyboard::{Key, KeyCode, NamedKey, PhysicalKey};
 use winit::window::{Fullscreen, Window, WindowId};
 
 const HELP: &str = "PsyWave
@@ -132,6 +132,8 @@ struct App {
     tab: ui::Tab,
     next_frame: Instant,
     cursor: bool,
+    /// Touches de vol tenues (contrôle manuel) : avant, arrière, gauche, droite, roulis.
+    flight: [bool; 6],
     /// Flèches tenues : gauche, droite, bas, haut.
     arrows: [bool; 4],
     mouse: [f32; 2],
@@ -248,6 +250,7 @@ impl App {
             help_until: now + Duration::from_secs(6),
             note: (String::new(), now),
             cursor: true,
+            flight: [false; 6],
             arrows: [false; 4],
             mouse: [0.0; 2],
             grab: None,
@@ -322,6 +325,36 @@ impl App {
         self.note = (text.into(), Instant::now() + Duration::from_secs(2));
     }
 
+    fn manual(&mut self) {
+        let on = !self.director.manual();
+        self.director.set_manual(on);
+        self.flight = [false; 6];
+        self.grab = None;
+        if on {
+            self.help_until = Instant::now() + Duration::from_secs(8);
+            self.say("Contrôle manuel");
+        } else {
+            self.say("Plongée automatique");
+        }
+    }
+    /// Molette et touches + / - : vitesse, ou zoom sur la souris dans une carte 2D.
+    fn wheel(&mut self, up: f32) {
+        if !self.director.manual() {
+            return self.speed(0.1 * up);
+        }
+        if let (false, Some(s)) = (self.director.solid(), &self.screen) {
+            let half = s.config.height as f32 / 2.0;
+            let h = &mut self.director.hand;
+            h.zoom += up;
+            h.aim = [self.mouse[0] / half - s.config.width as f32 / s.config.height as f32, 1.0 - self.mouse[1] / half];
+            return;
+        }
+        let h = &mut self.director.hand;
+        h.speed = (h.speed * 1.15f32.powf(up)).clamp(0.1, 4.0);
+        let v = h.speed * 100.0;
+        self.say(format!("Vitesse : {v:.0} %"));
+    }
+
     fn speed(&mut self, by: f32) {
         self.settings.speed = ((self.settings.speed + by).clamp(0.0, MAX_SPEED) * 20.0).round() / 20.0;
         let v = (self.settings.speed * 100.0).round();
@@ -346,6 +379,7 @@ impl App {
     fn key(&mut self, key: &Key, el: &ActiveEventLoop) {
         match key.as_ref() {
             Key::Named(NamedKey::Escape) if self.panel => self.panel = false,
+            Key::Named(NamedKey::Escape) if self.director.manual() => self.manual(),
             Key::Named(NamedKey::Escape) => el.exit(),
             Key::Named(NamedKey::Space) => {
                 let k = self.director.next();
@@ -362,8 +396,10 @@ impl App {
                     self.say("Plongée suivante");
                 }
                 "b" => self.back(),
-                "+" | "=" => self.speed(0.25),
-                "-" => self.speed(-0.25),
+                "v" => self.manual(),
+                "r" if self.director.manual() => self.director.hand.face = true,
+                "+" | "=" => self.wheel(2.0),
+                "-" => self.wheel(-2.0),
                 "p" => {
                     self.director.next_palette();
                     let n = self.director.palette_name();
@@ -463,6 +499,12 @@ impl App {
         let age = self.started.elapsed().as_secs_f32();
         while let Some(i) = self.opt.keys.iter().position(|k| age >= k.0) {
             let k = self.opt.keys.remove(i).1;
+            if self.director.manual()
+                && let Some(i) = ["z", "s", "q", "d", "a", "e"].iter().position(|n| *n == k)
+            {
+                self.flight[i] = !self.flight[i];
+                continue;
+            }
             match ["gauche", "droite", "bas", "haut"].iter().position(|n| *n == k) {
                 Some(i) => self.arrows[i] = !self.arrows[i],
                 None => self.key(&Key::Character(k.into()), el),
@@ -490,7 +532,19 @@ impl App {
                 ..Default::default()
             };
         }
-        self.director.pilot.steer = self.steer();
+        if self.director.manual() {
+            let on = |i: usize| self.flight[i] as u8 as f32;
+            let [left, right, down, up] = self.arrows.map(|on| on as u8 as f32);
+            let h = &mut self.director.hand;
+            h.go = [on(3) - on(2), 0.0, on(0) - on(1)];
+            h.turn = [right - left, up - down];
+            h.roll = on(5) - on(4);
+            if self.director.eye().is_some_and(|e| e.1) && self.note.1 < now {
+                self.say("R  retrouver la fractale");
+            }
+        } else {
+            self.director.pilot.steer = self.steer();
+        }
         let view = self.director.update(dt, &features);
         let texts = self.texts(&features, now);
         let opener = ((self.help_until.saturating_duration_since(now)).as_secs_f32() / 0.6).min(1.0);
@@ -498,6 +552,7 @@ impl App {
         let state = ui::Now {
             kind: self.director.kind(),
             remaining: self.director.remaining(),
+            manual: self.director.manual(),
             palette: self.director.palette_index(),
             scale: s.renderer.adapt.scale,
             refresh: s.refresh,
@@ -537,6 +592,7 @@ impl App {
         let pace = s.pace();
         let Screen { renderer, egui, egui_draw, gpu, window, config, .. } = s;
         let mut restart = false;
+        let mut manual = false;
         // Toujours appelée : sinon les événements de souris s'accumuleraient.
         let ui = {
             let input = egui.take_egui_input(window);
@@ -554,6 +610,7 @@ impl App {
                     if asked.back {
                         self.director.dive_back();
                     }
+                    manual = asked.manual;
                     // Un clic à côté du panneau le ferme aussi.
                     let ctx = ui.ctx();
                     let outside = ctx.input(|i| i.pointer.any_pressed()) && !ctx.is_pointer_over_egui();
@@ -621,6 +678,10 @@ impl App {
             }
         }
 
+        if manual {
+            // Fermé pour voler tout de suite.
+            self.panel = false;
+        }
         let age = self.started.elapsed().as_secs_f32();
         if let Some((dir, every)) = &self.opt.captures
             && age >= self.shots as f32 * every
@@ -674,6 +735,9 @@ impl App {
         if self.opt.secs.is_some_and(|d| age > d) {
             el.exit();
         }
+        if manual {
+            self.manual();
+        }
     }
 
     /// Textes à afficher : (emplacement, contenu, opacité).
@@ -689,11 +753,17 @@ impl App {
                 Some(_) => "silence",
             };
             let sound = format!("{name} : {state}");
-            v.push((
-                egui::Align2::CENTER_BOTTOM,
-                format!("M  réglages     Espace  autre fractale     N / B  plongée suivante / précédente     Tab  2D / 3D     Échap  quitter\nFlèches ou souris  orienter     Molette  vitesse     {sound}"),
-                a,
-            ));
+            let text = if self.director.manual() {
+                let keys = if self.director.solid() {
+                    "Z S Q D  voler     Souris glissée ou flèches  regarder     A E  pencher\nMolette  vitesse     R  face à la fractale"
+                } else {
+                    "Souris glissée ou flèches  se déplacer     Molette ou Z S  zoomer     A E  tourner\nR  retrouver du détail     N  nouveau départ"
+                };
+                format!("{keys}     V  quitter le contrôle manuel")
+            } else {
+                format!("M  réglages     Espace  autre fractale     N / B  plongée suivante / précédente     Tab  2D / 3D     Échap  quitter\nFlèches ou souris  orienter     Molette  vitesse     V  contrôle manuel     {sound}")
+            };
+            v.push((egui::Align2::CENTER_BOTTOM, text, a));
         }
         let a = left(self.note.1);
         if a > 0.0 {
@@ -711,6 +781,13 @@ fn arrow(k: &Key) -> Option<usize> {
     let Key::Named(k) = k else { return None };
     use NamedKey::{ArrowDown, ArrowLeft, ArrowRight, ArrowUp};
     [ArrowLeft, ArrowRight, ArrowDown, ArrowUp].iter().position(|a| a == k)
+}
+
+/// Touches de vol, par leur place : Z S Q D A E sur un clavier français, W S A D Q E ailleurs.
+fn flight(k: &PhysicalKey) -> Option<usize> {
+    use KeyCode::{KeyA, KeyD, KeyE, KeyQ, KeyS, KeyW};
+    let PhysicalKey::Code(k) = k else { return None };
+    [KeyW, KeyS, KeyA, KeyD, KeyQ, KeyE].iter().position(|a| a == k)
 }
 
 fn overlay(ctx: &egui::Context, texts: &[(egui::Align2, String, f32)]) {
@@ -824,6 +901,13 @@ impl ApplicationHandler for App {
                     s.follow_monitor();
                 }
             }
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
+                if self.director.manual() && flight(&event.physical_key).is_some() =>
+            {
+                if let Some(i) = flight(&event.physical_key) {
+                    self.flight[i] = event.state == ElementState::Pressed;
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if arrow(&event.logical_key).is_some() => {
                 if let Some(i) = arrow(&event.logical_key) {
                     self.arrows[i] = event.state == ElementState::Pressed;
@@ -837,6 +921,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Focused(false) => {
                 self.arrows = [false; 4];
+                self.flight = [false; 6];
                 self.grab = None;
             }
             WindowEvent::MouseInput { state, button: MouseButton::Left, .. } => {
@@ -850,10 +935,18 @@ impl ApplicationHandler for App {
                     // Pavé tactile : beaucoup de petits pas.
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                self.speed(0.1 * up.clamp(-2.0, 2.0));
+                self.wheel(up.clamp(-2.0, 2.0));
             }
             WindowEvent::CursorMoved { position, .. } => {
-                self.mouse = [position.x as f32, position.y as f32];
+                let at = [position.x as f32, position.y as f32];
+                if let (true, Some(_), Some(s)) = (self.director.manual(), self.grab, &self.screen) {
+                    let k = 2.0 / s.config.height as f32;
+                    let d = &mut self.director.hand.drag;
+                    *d = [d[0] + (at[0] - self.mouse[0]) * k, d[1] - (at[1] - self.mouse[1]) * k];
+                    self.mouse = at;
+                    return; // en vol, pas d'aide à chaque mouvement
+                }
+                self.mouse = at;
                 let t = Instant::now() + Duration::from_millis(2500);
                 self.help_until = self.help_until.max(t);
             }

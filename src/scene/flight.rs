@@ -48,7 +48,8 @@ pub enum Formula {
     Tricorn,
 }
 
-struct Sample {
+#[derive(Clone, Copy)]
+pub(super) struct Sample {
     mu: f64,
     /// Distance au bord de l'ensemble.
     dist: f64,
@@ -116,15 +117,18 @@ fn escape<T: Real>(f: Formula, p: [T; 2]) -> Option<Sample> {
     None
 }
 
+/// Un point d'une grille posée sur la vue.
+pub(super) fn sample(f: Formula, c: [Dd; 2], r: f64, i: usize, j: usize, nx: usize, ny: usize) -> Option<Sample> {
+    let u = ((i as f64 + 0.5) / nx as f64 * 2.0 - 1.0) * r * 16.0 / 9.0;
+    let w = ((j as f64 + 0.5) / ny as f64 * 2.0 - 1.0) * r;
+    let p = [c[0] + u.into(), c[1] + w.into()];
+    if r < 1e-9 { escape(f, p) } else { escape(f, [p[0].0, p[1].0]) }
+}
 fn grid(f: Formula, c: [Dd; 2], r: f64, nx: usize, ny: usize) -> Vec<Option<Sample>> {
-    let fine = r < 1e-9;
     let mut v = Vec::with_capacity(nx * ny);
     for j in 0..ny {
         for i in 0..nx {
-            let u = ((i as f64 + 0.5) / nx as f64 * 2.0 - 1.0) * r * 16.0 / 9.0;
-            let w = ((j as f64 + 0.5) / ny as f64 * 2.0 - 1.0) * r;
-            let p = [c[0] + u.into(), c[1] + w.into()];
-            v.push(if fine { escape(f, p) } else { escape(f, [p[0].0, p[1].0]) });
+            v.push(sample(f, c, r, i, j, nx, ny));
         }
     }
     v
@@ -243,7 +247,11 @@ pub(super) fn descend(rng: &mut Rng, which: usize) -> Option<(Formula, [Dd; 2])>
 
 /// Contrôle une vue. `px` : taille d'un pixel par rapport au rayon.
 pub(super) fn measure(f: Formula, c: [Dd; 2], r: f64) -> Level {
-    let g = grid(f, c, r, 28, 16);
+    Level::of(&grid(f, c, r, 28, 16), r)
+}
+
+impl Level {
+    pub(super) fn of(g: &[Option<Sample>], r: f64) -> Level {
     let px = r / 540.0; // référence : image de 1080 lignes
     let mut mu: Vec<f32> = g.iter().flatten().map(|s| s.mu as f32).collect();
     let n = g.len() as f32;
@@ -259,9 +267,8 @@ pub(super) fn measure(f: Formula, c: [Dd; 2], r: f64) -> Level {
     let max_iter = (q(0.995) * 1.25 + 60.0).min(CAP as f32);
     let mean = (mu.iter().sum::<f32>() + inside * n * max_iter) / n - lo;
     Level { lo, hi, max_iter, inside, busy, flat, mean }
-}
+    }
 
-impl Level {
     /// Pourquoi cette vue ne doit pas être montrée, s'il y a une raison.
     /// `slack` : tolérance pour les vues intermédiaires, entre deux étapes choisies.
     pub(super) fn reject(&self, r: f64, slack: f32) -> Option<&'static str> {
@@ -278,6 +285,34 @@ impl Level {
         } else {
             None
         }
+    }
+}
+
+/// Trajectoire de référence d'un point, et début de celle de recalage.
+pub(super) fn orbit(f: Formula, c: [Dd; 2]) -> (Vec<[f64; 2]>, usize) {
+    let run = |mut z: [Dd; 2], c: [Dd; 2]| {
+        let mut o = vec![[z[0].0, z[1].0]];
+        for _ in 0..CAP {
+            z = step(f, z, c);
+            o.push([z[0].0, z[1].0]);
+            if z[0].0 * z[0].0 + z[1].0 * z[1].0 > 64.0 {
+                break;
+            }
+        }
+        o
+    };
+    let zero = [Dd::default(); 2];
+    match f {
+        // Deux trajectoires à la suite : celle du centre, puis celle du point zéro,
+        // sur laquelle se recaler quand un pixel passe près de zéro.
+        Formula::Julia(k) => {
+            let k = [k[0].into(), k[1].into()];
+            let mut o = run(c, k);
+            let n = o.len();
+            o.extend(run(zero, k));
+            (o, n)
+        }
+        _ => (run(zero, c), 0),
     }
 }
 
@@ -327,30 +362,7 @@ pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
                 levels[i].max_iter = levels[i].max_iter.max(m(|l| l.max_iter));
             }
         }
-        let run = |mut z: [Dd; 2], c: [Dd; 2]| {
-            let mut o = vec![[z[0].0, z[1].0]];
-            for _ in 0..CAP {
-                z = step(f, z, c);
-                o.push([z[0].0, z[1].0]);
-                if z[0].0 * z[0].0 + z[1].0 * z[1].0 > 64.0 {
-                    break;
-                }
-            }
-            o
-        };
-        let zero = [Dd::default(); 2];
-        let (orbit, rebase) = match f {
-            // Deux trajectoires à la suite : celle du centre, puis celle du point zéro,
-            // sur laquelle se recaler quand un pixel passe près de zéro.
-            Formula::Julia(k) => {
-                let k = [k[0].into(), k[1].into()];
-                let mut o = run(c, k);
-                let n = o.len();
-                o.extend(run(zero, k));
-                (o, n)
-            }
-            _ => (run(zero, c), 0),
-        };
+        let (orbit, rebase) = orbit(f, c);
         Some(Plan { id, formula: f, start_radius, levels, orbit, rebase, center: [c[0].0, c[1].0] })
     })
 }

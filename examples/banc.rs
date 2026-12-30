@@ -38,6 +38,13 @@ fn main() {
     }
     d.cycle.auto = only.is_none();
     // Essai d'une plongée précise : PSYWAVE_TRIP=numéro.
+    // Contrôle manuel constant : MANUEL=droite,haut,avant,regard x,regard y,roulis,vitesse.
+    if let Ok(p) = std::env::var("MANUEL") {
+        let v: Vec<f32> = p.split(',').map(|v| v.parse().unwrap()).collect();
+        d.update(1e-3, &Features::default());
+        d.set_manual(true);
+        d.hand = psywave::scene::free::Hand { go: [v[0], v[1], v[2]], turn: [v[3], v[4]], roll: v[5], speed: v[6], ..Default::default() };
+    }
     // Finesse 3D : DETAIL=1.6 ; palette de départ : PALETTE=2.
     let env = |k: &str| std::env::var(k).ok().and_then(|v| v.parse::<f32>().ok());
     r.quality.detail = env("DETAIL").unwrap_or(1.0);

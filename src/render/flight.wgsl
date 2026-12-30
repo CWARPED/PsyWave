@@ -9,13 +9,13 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
 @fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     var uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
-    uv += L.p[5].zw; // décalage demandé par le pilote
     let radius = L.p[0].x;
     let warp = L.p[0].w;
     let phase = L.p[1].w;
     // Déformation (lente) : ondulation ample et lente, nulle au centre.
     let q = uv * 1.7;
     uv += warp * vec2f(sin(q.y * 1.3 + phase) - sin(phase), cos(q.x * 1.1 - phase * 0.8) - cos(phase * 0.8));
+    uv += L.p[5].zw; // du point de référence au centre de la vue
     let d = vec2f(uv.x * L.p[0].y - uv.y * L.p[0].z, uv.x * L.p[0].z + uv.y * L.p[0].y);
 
     let dc = d * radius;
