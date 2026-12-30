@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PsyWave
+Comment=Fractales 2D et 3D pilotées par la musique
+Exec=psywave
+Icon=psywave
+Terminal=false
+Categories=AudioVideo;Audio;
+StartupWMClass=psywave

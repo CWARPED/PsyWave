@@ -1,25 +1,47 @@
 # PsyWave
 
-Fractales 2D et 3D en mouvement, pilotées par la musique. Rust + wgpu.
-2D : Mandelbrot, Julia, Navire en feu, Tricorne.
-3D en survol : Mandelbulb, Mandelbox, Julia 3D.
-3D à zoom sans fin : Éponge, Cristal, Octaèdre, Icosaèdre, Dodécaèdre, Flocon, Arbre, Hybride, Bulles, Grottes.
-Son du PC en direct ; seuls le kick et la basse agissent sur l'image.
+Des fractales 2D et 3D en mouvement continu, pilotées par la musique qui joue sur votre PC.
 
-    cargo build --release
-    ./target/release/psywave            # plein écran
-    ./target/release/psywave --fenetre  # fenêtre
-    ./target/release/psywave --3d       # démarre en 3D
-    ./target/release/psywave --aide
+![PsyWave](docs/arbre.jpg)
 
-**M** (ou bouger la souris) : réglages — fractales du cycle, temps entre les changements, couleurs, image.
-Ils sont gardés dans `~/.config/psywave/reglages.txt`.
+- **2D** : Mandelbrot, Julia, Navire en feu, Tricorne, avec zoom profond.
+- **3D en survol** : Mandelbulb, Mandelbox, Julia 3D.
+- **3D à zoom sans fin** : Éponge, Cristal, Octaèdre, Icosaèdre, Dodécaèdre, Flocon, Arbre, Hybride, Bulles, Grottes.
+- Le kick et la basse donnent le mouvement. Aucun réglage audio : l'appli écoute la sortie son du PC.
+
+> **Épilepsie photosensible** : PsyWave affiche des images en mouvement et des variations de lumière.
+> Les flashs sont limités et un mode doux existe (touche D), sans garantie médicale.
+
+## Installer
+
+Téléchargez la [dernière version](https://github.com/CWARPED/PsyWave/releases/latest).
+
+**Windows 10/11** : extraire `PsyWave-…-windows-x64.zip`, puis ouvrir `PsyWave.exe`.
+Le programme n'est pas signé : Windows peut afficher un avertissement (« Informations complémentaires », puis « Exécuter quand même »).
+
+**Linux** : au choix
+- `PsyWave-…-x86_64.AppImage` : le rendre exécutable, puis l'ouvrir ;
+- `PsyWave-…-linux-x86_64.tar.gz` : extraire, puis `./installer.sh` pour l'ajouter au menu (`./installer.sh --retirer` pour l'enlever).
+
+Il faut une carte graphique compatible Vulkan avec un pilote à jour. Sous Linux, il faut aussi PipeWire et sa commande `pw-record`.
+
+## Utiliser
+
+Lancez votre musique, puis PsyWave. Bougez la souris ou appuyez sur **M** pour les réglages : fractales du cycle, temps entre les changements, couleurs, qualité d'image.
 
 Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D mode doux · F plein écran · I mesures · H aide · Échap quitter
 
+Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%APPDATA%\PsyWave\reglages.txt` (Windows).
+
+## Compiler
+
+    cargo build --release
+    ./target/release/psywave --aide
+    packaging/construire.sh             # paquets Linux et Windows, dans dist/
+
 ## Organisation
 
-- `src/audio` : sources de son. Aujourd'hui la sortie du PC, via `pw-record` (PipeWire).
+- `src/audio` : la sortie son du PC, via PipeWire (Linux) ou WASAPI (Windows).
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
 - `src/render` : carte graphique uniquement (WGSL).
@@ -31,3 +53,7 @@ Tab 2D/3D · Espace autre fractale · P palette · C couleurs évolutives · D m
     cargo run --release --example latence -- NOM_SORTIE      # retard de capture
     cargo run --release --example banc -- morceau.flac 2560 1440 60 30 60 captures/x
     ./outils-essai.sh 2560 1440 60 captures/x morceau.flac   # application réelle, écran et son virtuels
+
+## Licence
+
+[AGPL-3.0](LICENSE)

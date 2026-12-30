@@ -53,6 +53,9 @@ fn path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("PSYWAVE_REGLAGES") {
         return Some(p.into());
     }
+    if cfg!(windows) {
+        return Some(PathBuf::from(std::env::var_os("APPDATA")?).join("PsyWave/reglages.txt"));
+    }
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".config")))?;

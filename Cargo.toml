@@ -3,6 +3,9 @@ name = "psywave"
 version = "0.1.0"
 edition = "2024"
 description = "Fractales 2D et 3D pilotées par la musique"
+license = "AGPL-3.0-only"
+repository = "https://github.com/CWARPED/PsyWave"
+publish = false
 
 [dependencies]
 bytemuck = { version = "1", features = ["derive"] }
@@ -20,8 +23,23 @@ winit = { version = "0.30", default-features = false, features = ["rwh_06", "way
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+wasapi = "0.29"
+windows-core = "0.101"
+
+[build-dependencies]
+embed-resource = "3"
+
 [profile.release]
 debug = 1
+
+# Version distribuée : plus petite, sans informations de débogage.
+[profile.dist]
+inherits = "release"
+debug = false
+strip = true
+lto = "thin"
+codegen-units = 4
 
 [profile.dev]
 opt-level = 1

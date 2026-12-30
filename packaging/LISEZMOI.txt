@@ -1,0 +1,14 @@
+PsyWave - fractales 2D et 3D pilotées par la musique
+
+1. Lancez votre musique (Spotify, YouTube, un fichier...).
+2. Ouvrez PsyWave : il écoute le son du PC, sans réglage.
+
+M ou un mouvement de souris : réglages
+Espace : autre fractale        Tab : 2D / 3D
+F : plein écran                Échap : quitter
+
+LUMIÈRES : images en mouvement et variations de lumière. En cas d'épilepsie
+photosensible, ne l'utilisez pas sans avis médical. Le mode doux (touche D)
+réduit les effets, sans garantie.
+
+Code source et licence (AGPL-3.0) : https://github.com/CWARPED/PsyWave

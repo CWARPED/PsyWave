@@ -1,4 +1,7 @@
 //! PsyWave : fenêtre, clavier et assemblage des trois blocs (son, scène, rendu).
+// Pas de fenêtre de terminal derrière l'appli sous Windows.
+#![cfg_attr(windows, windows_subsystem = "windows")]
+mod platform;
 mod ui;
 use psywave::analysis::{Analyzer, Features};
 use psywave::audio::{Source, system::SystemAudio};
@@ -17,7 +20,7 @@ use winit::window::{Fullscreen, Window, WindowId};
 const HELP: &str = "PsyWave
   --fenetre          ouvre dans une fenêtre au lieu du plein écran
   --3d               démarre en 3D
-  --sortie NOM       écoute une sortie audio précise (voir : pactl list short sinks)
+  --sortie NOM       écoute une sortie audio précise (Linux : pactl list short sinks)
   --graine N         rejoue le même enchaînement
 Essais :
   --duree S          quitte après S secondes
@@ -202,14 +205,17 @@ impl App {
         if self.settings.fullscreen {
             attr = attr.with_fullscreen(Some(Fullscreen::Borderless(None)));
         }
+        let attr = platform::identify(attr);
         let window = Arc::new(el.create_window(attr).map_err(|e| format!("Fenêtre : {e}"))?);
         let mut desc =
             wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
         desc.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
-        let surface =
-            instance.create_surface(window.clone()).map_err(|e| format!("Affichage : {e}"))?;
-        let gpu = Gpu::open(instance, Some(&surface))?;
+        let vulkan = |e: String| {
+            format!("Il faut une carte graphique compatible Vulkan. Mettez à jour son pilote.\n\n{e}")
+        };
+        let surface = instance.create_surface(window.clone()).map_err(|e| vulkan(e.to_string()))?;
+        let gpu = Gpu::open(instance, Some(&surface)).map_err(vulkan)?;
         let caps = surface.get_capabilities(&gpu.adapter);
         let format = *caps
             .formats
@@ -510,7 +516,7 @@ impl App {
             if let Some(f) = &mut st.file {
                 let _ = writeln!(
                     f, "{age:.0},{ips:.1},{:.1},{},{:.2},{:.3},{lag:.1},{:.1},{kind},{:.1},{:.2}",
-                    st.worst, st.late, renderer.gpu_ms, renderer.adapt.scale, ram_mb(), features.bpm,
+                    st.worst, st.late, renderer.gpu_ms, renderer.adapt.scale, platform::ram_mb(), features.bpm,
                     features.volume,
                 );
             }
@@ -604,13 +610,6 @@ fn save(path: &str, mut px: Vec<u8>, w: u32, h: u32, bgr: bool) {
     });
 }
 
-fn ram_mb() -> f32 {
-    std::fs::read_to_string("/proc/self/statm")
-        .ok()
-        .and_then(|s| s.split(' ').nth(1)?.parse::<f32>().ok())
-        .map_or(0.0, |pages| pages * 4096.0 / 1e6)
-}
-
 impl Screen {
     /// Images par seconde visées.
     fn pace(&self) -> f32 {
@@ -695,6 +694,7 @@ impl ApplicationHandler for App {
 }
 
 fn main() {
+    platform::prepare();
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
     let opt = match options() {
         Ok(o) => o,
@@ -714,7 +714,7 @@ fn main() {
     }
     app.save();
     if let Some(e) = app.error {
-        eprintln!("PsyWave ne peut pas démarrer. {e}");
+        platform::alert(&format!("PsyWave ne peut pas démarrer.\n{e}"));
         std::process::exit(1);
     }
 }

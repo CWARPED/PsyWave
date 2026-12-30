@@ -1,6 +1,8 @@
 //! Sources audio. Toutes livrent la même chose : des blocs mono 48 kHz.
 //! L'analyse ne sait pas d'où vient le son.
-#[cfg(target_os = "linux")]
+/// Son du PC en direct, propre à chaque système.
+#[cfg_attr(target_os = "linux", path = "linux.rs")]
+#[cfg_attr(windows, path = "windows.rs")]
 pub mod system;
 
 pub const SAMPLE_RATE: u32 = 48_000;
