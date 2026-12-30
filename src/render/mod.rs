@@ -411,7 +411,7 @@ impl Renderer {
         }
     }
 
-    /// Luminosité de référence du limiteur (essais uniquement : attend la carte).
+    /// Relit une image (essais et captures : attend la carte).
     pub fn read_texture(&self, tex: &wgpu::Texture) -> Vec<u8> {
         let (w, h) = (tex.width(), tex.height());
         let row = (w * 4).next_multiple_of(256);

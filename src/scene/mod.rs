@@ -175,7 +175,7 @@ impl Director {
                 let plan =
                     if wait { self.plans.recv().ok()? } else { self.plans.try_recv().ok()? };
                 let r = plan.start_radius.ln();
-                let angle = self.rng.unit() * 6.28;
+                let angle = self.rng.unit() * std::f32::consts::TAU;
                 Scene::Mandelbrot(Flight {
                     plan: Arc::new(plan),
                     log_radius: r,

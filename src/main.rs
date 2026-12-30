@@ -532,7 +532,8 @@ impl ApplicationHandler for App {
                     s.follow_monitor();
                 }
             }
-            WindowEvent::KeyboardInput { event, .. }
+            // `is_synthetic` : frappe recréée par le système quand la fenêtre prend le focus.
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. }
                 if event.state == ElementState::Pressed && !event.repeat =>
             {
                 self.key(&event.logical_key, el)
