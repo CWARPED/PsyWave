@@ -1,3 +1,5 @@
+**Français** · [English](README.en.md)
+
 # PsyWave
 
 Des fractales 2D et 3D en mouvement continu, pilotées par la musique qui joue sur votre PC.
