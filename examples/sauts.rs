@@ -65,13 +65,17 @@ fn main() {
         d.hand.go = [0.0, 0.0, 1.0];
     }
     let lum = |px: &[u8]| {
-        px.chunks_exact(4).map(|p| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32).collect::<Vec<_>>()
+        px.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| 0.3 * p[0] as f32 + 0.59 * p[1] as f32 + 0.11 * p[2] as f32)
+            .collect::<Vec<_>>()
     };
     let mut old = vec![0.0; (w * h) as usize];
     let mut log = String::from("i,ecart,nettete,etat\n");
     for i in 0..(secs * 60.0) as usize {
         if map && i > 30 && i < 30 + (12.5 / speed * 60.0) as usize {
-            (d.hand.zoom, d.hand.aim) = (speed * 2.302585 / 60.0 / 0.22, [0.8, 0.35]);
+            (d.hand.zoom, d.hand.aim) = (speed * std::f32::consts::LN_10 / 60.0 / 0.22, [0.8, 0.35]);
         }
         // ARRET=image : on lâche tout, pour comparer la netteté en mouvement et à l'arrêt.
         if std::env::var("ARRET").is_ok_and(|v| v.parse() == Ok(i)) {

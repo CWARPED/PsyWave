@@ -1,7 +1,9 @@
 //! Formes à zoom sans fin. Chacune répète un même tour : replier l'espace, puis
 //! l'agrandir. Autour d'un point fixe de ce tour, la forme est sa propre copie agrandie.
 //! Mêmes calculs que `kifs.wgsl` et `inversion.wgsl`.
+use super::math64::{D3, dot64};
 use super::orbit::{V3, add, cross, dot, mul, norm};
+use super::slots::{Params, SKY_UP, TURN};
 
 pub type M3 = [V3; 3];
 pub fn apply(m: &M3, p: V3) -> V3 {
@@ -103,11 +105,23 @@ pub const MAX_CYCLE: usize = 6;
 pub const INVERSION_STEPS: u32 = 40;
 
 impl Shape {
+    /// Paramètres du rendu qui décrivent la forme.
+    pub(super) fn fill(&self, p: &mut Params) {
+        for i in 0..3 {
+            p[TURN + i] = if self.fold.inversive() {
+                [0.0, 0.0, 0.0, self.offset[i]]
+            } else {
+                [self.rot[i][0], self.rot[i][1], self.rot[i][2], self.shift[i]]
+            };
+        }
+        p[SKY_UP][0] = self.offset[0];
+    }
+
     fn folded(&self, p: V3, n: u32) -> V3 {
         let abs = |p: V3| p.map(f32::abs);
         match self.fold {
             Fold::Sponge | Fold::Octa => sort(abs(p)),
-            Fold::Hybrid if n % 2 == 0 => sort(abs(p)),
+            Fold::Hybrid if n.is_multiple_of(2) => sort(abs(p)),
             Fold::Crystal | Fold::Hybrid => {
                 let [mut x, mut y, mut z] = p;
                 if x + y < 0.0 {
@@ -142,7 +156,7 @@ impl Shape {
         let c = self.shift;
         let q = mul(apply(&self.rot, self.folded(p, n)), self.scale);
         let mut o = add(q, mul(c, -1.0));
-        let drilled = self.fold == Fold::Sponge || self.fold == Fold::Hybrid && n % 2 == 0;
+        let drilled = self.fold == Fold::Sponge || self.fold == Fold::Hybrid && n.is_multiple_of(2);
         if drilled && q[2] < 0.5 * c[2] {
             o[2] = q[2];
         }
@@ -335,8 +349,6 @@ impl Shape {
         0.7 * d
     }
     fn inversive_anchor(&self, near: V3, cycle: u32) -> Option<Anchor> {
-        type D3 = [f64; 3];
-        let dd = |a: D3, b: D3| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let mut p: D3 = near.map(f64::from);
         for round in 0..14 {
             let mut q = p;
@@ -348,11 +360,11 @@ impl Shape {
                 let (sign, mv) = self.tile(*stop);
                 q = [0, 1, 2].map(|i| f64::from(sign[i]) * q[i] + f64::from(mv[i]));
                 col = col.map(|c| [0, 1, 2].map(|i| f64::from(sign[i]) * c[i]));
-                let r2 = dd(q, q);
+                let r2 = dot64(q, q);
                 if self.inverts(r2 as f32) {
                     let k = f64::from(self.scale) / r2.max(1e-12);
                     col = col.map(|c| {
-                        let along = 2.0 * dd(q, c) / r2;
+                        let along = 2.0 * dot64(q, c) / r2;
                         [0, 1, 2].map(|i| k * (c[i] - along * q[i]))
                     });
                     q = q.map(|v| v * k);
@@ -360,7 +372,7 @@ impl Shape {
                 }
             }
             let e: D3 = [0, 1, 2].map(|i| q[i] - p[i]);
-            if dd(e, e) < 1e-20 * zoom * zoom && round > 0 {
+            if dot64(e, e) < 1e-20 * zoom * zoom && round > 0 {
                 let m = [0, 1, 2].map(|r| [0, 1, 2].map(|c| (col[c][r] / zoom) as f32));
                 let center = p.map(|v| v as f32);
                 return Some(Anchor { center, turn: straighten(m)?, zoom: zoom as f32, stops, cycle });
@@ -369,13 +381,13 @@ impl Shape {
             let a = [0, 1, 2].map(|r| [0, 1, 2].map(|c| col[c][r] - f64::from((r == c) as u8)));
             let cr = |a: D3, b: D3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
             let (c0, c1, c2) = (cr(a[1], a[2]), cr(a[2], a[0]), cr(a[0], a[1]));
-            let det = dd(a[0], c0);
+            let det = dot64(a[0], c0);
             if det.abs() < 1e-9 {
                 return None;
             }
             for i in 0..3 {
                 p[i] -= (c0[i] * e[0] + c1[i] * e[1] + c2[i] * e[2]) / det;
-                if !(p[i].abs() < 4.0) {
+                if p[i].is_nan() || p[i].abs() >= 4.0 {
                     return None;
                 }
             }

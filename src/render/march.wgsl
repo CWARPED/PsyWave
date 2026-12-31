@@ -1,21 +1,21 @@
 // Rendu des volumes par avancées successives : on progresse de la distance libre
-// estimée par `de`. Les longueurs sont comptées en « unités de vue » (p[8].w) : dans un
+// estimée par `de`. Les longueurs sont comptées en « unités de vue » (`view_unit`) : dans un
 // zoom sans fin, l'image est la même à toutes les échelles.
 fn map(q: vec3f) -> f32 {
-    return de(L.p[0].xyz + q * L.p[8].w) / L.p[8].w;
+    return de(L.p[EYE].xyz + q * view_unit()) / view_unit();
 }
 
 /// Profondeur en dessous de laquelle le détail ne s'affine plus.
-fn closest() -> f32 { return select(0.02, L.p[2].w, L.p[9].z > 0.5); }
+fn closest() -> f32 { return select(0.02, L.p[UP].w, free_flight()); }
 
 // Couleur des zooms sans fin : seuls comptent les niveaux proches de l'échelle de la vue,
 // avec un poids continu, pour que l'échange de caméra soit invisible.
 fn tint(p: vec3f, s: f32) {
     if (!painting) { return; }
     // En vol libre, une fenêtre plus large : les couleurs changent moins vite en avançant.
-    let free = L.p[9].z > 0.5;
-    let x = log(s * select(L.p[8].w, L.p[14].x, free));
-    let w = share * exp(-select(0.55, L.p[14].y, free) * (x - 1.4) * (x - 1.4));
+    let free = free_flight();
+    let x = log(s * select(view_unit(), L.p[TONE].x, free));
+    let w = share * exp(-select(0.55, L.p[TONE].y, free) * (x - 1.4) * (x - 1.4));
     let r2 = dot(p, p);
     trap += w * vec4f(abs(p), r2) / (1.0 + 0.3 * r2);
     weight += w;
@@ -24,13 +24,13 @@ fn tint(p: vec3f, s: f32) {
 // Volumes à une seule échelle, en vol libre : leurs couleurs habituelles vues de loin,
 // celles des niveaux proches de la vue ensuite.
 fn settle_tint(classic: vec4f) {
-    trap = mix(trap / max(weight, 1e-6), classic, L.p[0].w);
+    trap = mix(trap / max(weight, 1e-6), classic, L.p[EYE].w);
 }
 
 fn safe(v: vec3f) -> vec3f {
     let l = length(v);
     if (l > 1e-12) { return v / l; }
-    return -L.p[3].xyz;
+    return -L.p[AHEAD].xyz;
 }
 fn normal(p: vec3f, e: f32) -> vec3f {
     let k = vec2f(1.0, -1.0);
@@ -41,7 +41,7 @@ fn normal(p: vec3f, e: f32) -> vec3f {
 // `dir` est compté depuis la caméra dans les zooms sans fin.
 fn sky(dir: vec3f) -> vec3f {
     let h = 0.5 + 0.5 * dot(dir, normalize(vec3f(0.3, 0.2, 0.9)));
-    let sway = 0.5 + 0.5 * sin(dir.x * 3.0 + select(L.jitter.z * 0.05, 0.0, L.p[9].z > 0.5) + 2.0 * sin(dir.y * 2.0));
+    let sway = 0.5 + 0.5 * sin(dir.x * 3.0 + select(L.jitter.z * 0.05, 0.0, free_flight()) + 2.0 * sin(dir.y * 2.0));
     let base = mix(L.pal[0].rgb, L.pal[1].rgb, h * 0.6) * 0.45;
     return base + palette(L.color.x + 0.3 * h) * 0.035 * sway * (1.0 + 1.5 * L.music.x);
 }
@@ -49,24 +49,23 @@ fn sky(dir: vec3f) -> vec3f {
 // Éclaireur : un rayon pour 8 x 8 pixels, assez large pour les couvrir tous. Il s'arrête
 // avant la première matière ; chaque pixel repart de là au lieu de traverser le vide.
 @group(0) @binding(2) var scout: texture_2d<f32>;
-const TILE: f32 = 8.0;
 
 @fragment fn ahead(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     let uv = (frag.xy * TILE * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
-    let ro = L.p[0].xyz;
-    let fov = L.p[1].w;
-    let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
-    let dive = L.p[3].w > 0.5;
+    let ro = L.p[EYE].xyz;
+    let fov = fov_width();
+    let rd = normalize(L.p[AHEAD].xyz + fov * (uv.x * L.p[RIGHT].xyz + uv.y * L.p[UP].xyz));
+    let dive = endless();
     // Demi-diagonale du bloc, plus le décalage d'un pixel entre deux images.
     let wide = fov * 2.0 * L.res.w * (0.71 * TILE + 1.0);
-    let free = L.p[9].z > 0.5;
-    let away = length(select(ro, L.p[8].xyz, free));
-    var t = select(max(away - sqrt(BOUND), 0.0) / L.p[8].w, 0.0, dive);
-    let t_max = select((away + sqrt(BOUND)) / L.p[8].w, 9.0, dive || free);
+    let free = free_flight();
+    let away = length(select(ro, L.p[ORIGIN].xyz, free));
+    var t = select(max(away - sqrt(BOUND), 0.0) / view_unit(), 0.0, dive);
+    let t_max = select((away + sqrt(BOUND)) / view_unit(), 9.0, dive || free);
     var halo = 1e4;
     for (var i = 0; i < 120; i++) {
-        fine = 6.0 / (wide * max(t, closest()) * L.p[8].w);
+        fine = 6.0 / (wide * max(t, closest()) * view_unit());
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
         let gain = dist - 1.25 * wide * t;
@@ -79,13 +78,13 @@ const TILE: f32 = 8.0;
 
 // Bornes du volume sur un rayon, en unités de vue, et écart au bord de sa sphère.
 fn span(rd: vec3f) -> vec3f {
-    let free = L.p[9].z > 0.5;
-    let ro = select(L.p[0].xyz, L.p[8].xyz, free);
+    let free = free_flight();
+    let ro = select(L.p[EYE].xyz, L.p[ORIGIN].xyz, free);
     let bd = dot(ro, rd);
     let disc = bd * bd - dot(ro, ro) + BOUND;
     let half = sqrt(max(disc, 0.0));
-    let end = (-bd + half) / L.p[8].w;
-    return vec3f(max(-bd - half, 0.0) / L.p[8].w, select(end, min(end, 9.0), free), disc);
+    let end = (-bd + half) / view_unit();
+    return vec3f(max(-bd - half, 0.0) / view_unit(), select(end, min(end, 9.0), free), disc);
 }
 
 struct Ray {
@@ -97,26 +96,26 @@ struct Ray {
 };
 fn ray(px: vec2f) -> Ray {
     let uv = ((px + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(L.res.x * L.res.w, -1.0);
-    let fov = L.p[1].w;
-    let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
-    return Ray(L.p[0].xyz, rd, uv, fov * 2.0 * L.res.w);
+    let fov = fov_width();
+    let rd = normalize(L.p[AHEAD].xyz + fov * (uv.x * L.p[RIGHT].xyz + uv.y * L.p[UP].xyz));
+    return Ray(L.p[EYE].xyz, rd, uv, fov * 2.0 * L.res.w);
 }
 /// Repère du ciel : celui de la caméra en voyage, fixe en vol libre, sinon le ciel et la
 /// brume glisseraient sur la matière quand on tourne la tête.
 fn sky_frame() -> mat3x3f {
-    if (L.p[9].z < 0.5) { return mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz); }
+    if (!free_flight()) { return mat3x3f(L.p[RIGHT].xyz, L.p[UP].xyz, L.p[AHEAD].xyz); }
     // Volumes à une seule échelle : le ciel y est déjà fixe dans le monde.
-    if (L.p[3].w < 0.5) { return mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0)); }
-    let up = L.p[13].yzw;
-    let fwd = vec3f(L.p[14].zw, L.p[15].w);
+    if (!endless()) { return mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0)); }
+    let up = L.p[SKY_UP].yzw;
+    let fwd = vec3f(L.p[TONE].zw, L.p[SUN].w);
     return mat3x3f(cross(fwd, up), up, fwd);
 }
 fn sunlight() -> vec3f {
     // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
-    if (L.p[9].z > 0.5) { return L.p[15].xyz; }
+    if (free_flight()) { return L.p[SUN].xyz; }
     let la = L.jitter.z * 0.07;
-    let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
-    return select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), L.p[3].w > 0.5);
+    let cam = mat3x3f(L.p[RIGHT].xyz, L.p[UP].xyz, L.p[AHEAD].xyz);
+    return select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), endless());
 }
 fn facing(p: vec3f, rd: vec3f, eps: f32) -> vec3f {
     var n: vec3f;
@@ -142,9 +141,9 @@ fn turn_of() -> vec2i {
 @fragment fn trace(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     let uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
-    let dive = L.p[3].w > 0.5;
-    let fov = L.p[1].w;
-    let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
+    let dive = endless();
+    let fov = fov_width();
+    let rd = normalize(L.p[AHEAD].xyz + fov * (uv.x * L.p[RIGHT].xyz + uv.y * L.p[UP].xyz));
     let cone = fov * 2.0 * L.res.w; // taille d'un pixel à distance 1
 
     // Sphère englobante : rien à calculer dehors.
@@ -173,7 +172,7 @@ fn turn_of() -> vec2i {
     var halo = past;
     for (var i = 0; i < 160; i++) {
         // Agrandissement au-delà duquel un détail tient dans moins d'un pixel.
-        fine = 1.2 * L.color.z / (cone * max(t, closest()) * L.p[8].w);
+        fine = 1.2 * L.color.z / (cone * max(t, closest()) * view_unit());
         let dist = map(rd * t);
         halo = min(halo, dist / max(t, 1e-3));
         let limit = cone * t * 0.6 / L.color.z;
@@ -197,7 +196,7 @@ fn turn_of() -> vec2i {
     let r = ray(vec2f(at) + 0.5);
     let eps = r.cone * t;
     let p = r.rd * t;
-    fine = 1.2 * L.color.z / (r.cone * max(t, closest()) * L.p[8].w);
+    fine = 1.2 * L.color.z / (r.cone * max(t, closest()) * view_unit());
     let n = facing(p, r.rd, eps);
     let sun = sunlight();
     fine *= 0.25; // ombres et creux : un relief plus grossier suffit
@@ -233,9 +232,9 @@ fn turn_of() -> vec2i {
 @fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let r = ray(frag.xy);
     let rd = r.rd;
-    let dive = L.p[3].w > 0.5;
+    let dive = endless();
     let heaven = sky_frame();
-    let fixed = dive || L.p[9].z > 0.5;
+    let fixed = dive || free_flight();
     let sky_dir = select(rd, rd * heaven, fixed);
     let disc = span(rd).z;
     let far = 40.0;
@@ -255,7 +254,7 @@ fn turn_of() -> vec2i {
 
     let p = rd * t;
     let eps = cone * t;
-    fine = 1.2 * L.color.z / (cone * max(t, closest()) * L.p[8].w);
+    fine = 1.2 * L.color.z / (cone * max(t, closest()) * view_unit());
     painting = true;
     _ = map(p);
     painting = false;

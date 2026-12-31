@@ -3,7 +3,10 @@
 use psywave::{
     analysis::Features,
     render::{Gpu, Renderer},
-    scene::{Director, Kind},
+    scene::{
+        Director, Kind,
+        slots::{AHEAD, RIGHT, UP},
+    },
 };
 type M = [[f32; 3]; 3];
 fn main() {
@@ -37,7 +40,7 @@ fn main() {
         for _ in 0..n {
             let v = d.update(dt, &q);
             let p = &v.layers.iter().flatten().next().unwrap().params;
-            cam = ([1, 2, 3].map(|i| [p[i][0], p[i][1], p[i][2]]), p[1][3]);
+            cam = ([RIGHT, UP, AHEAD].map(|i| [p[i][0], p[i][1], p[i][2]]), p[RIGHT][3]);
             r.render(&v, dt, &view, |_| {});
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }

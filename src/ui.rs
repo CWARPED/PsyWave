@@ -38,6 +38,7 @@ pub struct Now {
 }
 
 #[derive(Default)]
+#[must_use]
 pub struct Asked {
     pub show: Option<Kind>,
     /// Nouvelle plongée dans la même fractale.
@@ -48,6 +49,20 @@ pub struct Asked {
     pub manual: bool,
     pub close: bool,
     pub update: Option<Step>,
+}
+
+impl Asked {
+    /// Réunit deux demandes.
+    pub fn or(self, o: Asked) -> Self {
+        Self {
+            show: self.show.or(o.show),
+            again: self.again || o.again,
+            back: self.back || o.back,
+            manual: self.manual || o.manual,
+            close: self.close || o.close,
+            update: self.update.or(o.update),
+        }
+    }
 }
 
 /// Étapes d'une mise à jour, chacune sur un clic.

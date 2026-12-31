@@ -22,7 +22,7 @@ fn main() {
             .output()
             .unwrap()
             .stdout;
-        o.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect()
+        o.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect()
     };
     let gpu = Gpu::open(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None).unwrap();
     println!("carte : {}", gpu.adapter.get_info().name);
@@ -116,7 +116,7 @@ fn main() {
             let px = r.read_texture(&out);
             let lin = |b: u8| (b as f32 / 255.0).powf(2.2);
             let mut c = [0.0f32; 16];
-            for (k, p) in px.chunks_exact(4).enumerate() {
+            for (k, p) in px.as_chunks::<4>().0.iter().enumerate() {
                 let y = 0.2126 * lin(p[0]) + 0.7152 * lin(p[1]) + 0.0722 * lin(p[2]);
                 let (x, l) = (k as u32 % w, k as u32 / w);
                 c[(l * 4 / h * 4 + x * 4 / w) as usize] += y;

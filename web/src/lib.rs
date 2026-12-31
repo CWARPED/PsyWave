@@ -2,6 +2,7 @@
 //! (`page/`) fournit le son, les boutons et le rythme des images.
 #![cfg(target_arch = "wasm32")]
 use psywave::analysis::{Analyzer, Features};
+use psywave::clock::Clock;
 use psywave::pad::Pad;
 use psywave::render::{Gpu, Renderer};
 use psywave::scene::flight::{self, FORMULAS, Plan};
@@ -48,8 +49,7 @@ pub struct App {
     stock: [Option<Plan>; FORMULAS],
     now: f64,
     heard_at: f64,
-    dt: f32,
-    debt: f32,
+    clock: Clock,
     refresh: f32,
     since: f64,
     frames: u32,
@@ -104,8 +104,7 @@ impl App {
             stock: Default::default(),
             now: 0.0,
             heard_at: -1e9,
-            dt: 1.0 / 60.0,
-            debt: 0.0,
+            clock: Clock::default(),
             refresh: 60.0,
             since: 0.0,
             frames: 0,
@@ -163,15 +162,11 @@ impl App {
         }
         let real = ((now_ms - self.now) / 1e3).clamp(0.0, 1.0) as f32;
         self.now = now_ms;
-        // Même lissage de la durée d'image que l'appli PC.
-        self.debt += real.min(0.25);
-        self.dt += (real.min(0.1) - self.dt) * 0.1;
-        let dt = (self.dt + 0.1 * (self.debt - self.dt)).clamp(0.0, 0.1);
-        self.debt -= dt;
+        let dt = self.clock.tick(real);
 
         let mut f = self.analyzer.features();
         if now_ms - self.heard_at > 400.0 {
-            f = Features { onsets: f.onsets, kicks: f.kicks, surges: f.surges, ..Default::default() };
+            f = f.silenced();
         }
         let view = self.director.update(dt, &f);
 
@@ -230,8 +225,9 @@ impl App {
     pub fn show(&mut self, kind: usize) {
         self.director.show(Kind::ALL[kind % Kind::ALL.len()]);
     }
-    pub fn next(&mut self) -> String {
-        self.director.next().name().into()
+    #[wasm_bindgen(js_name = next)]
+    pub fn next_kind(&mut self) -> String {
+        self.director.next_kind().name().into()
     }
     pub fn set_solid(&mut self, solid: bool) {
         self.director.set_mode(solid);

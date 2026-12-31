@@ -1,10 +1,10 @@
 // Formes à inversions, zoom sans fin. Doit rester identique à `scene/folds.rs`.
-// Près du point fixe, on suit seulement l'écart à sa trajectoire (p[16..]) : le 32 bits
+// Près du point fixe, on suit seulement l'écart à sa trajectoire (`STOPS`) : le 32 bits
 // garde alors tous ses chiffres.
 const BOUND: f32 = 0.0;
 
 fn solid(p: vec3f) -> f32 {
-    if (BUBBLES) { return length(p) - L.p[10].w; }
+    if (BUBBLES) { return length(p) - L.p[TURN].w; }
     let rxy = length(p.xy);
     return max(rxy - 0.92784, abs(rxy * p.z) / max(length(p), 1e-6));
 }
@@ -13,7 +13,7 @@ fn solid(p: vec3f) -> f32 {
 // rangé dans la longueur de la normale.
 fn enter(x: vec3f) -> vec3f {
     var q = x;
-    for (var i = 20; i < 20 + i32(L.p[19].z); i++) {
+    for (var i = WALLS; i < WALLS + i32(L.p[COUNTS].z); i++) {
         let w = L.p[i];
         let l = select(1.0, length(w.xyz), dot(w.xyz, w.xyz) > 4.0);
         let d = dot(q, w.xyz) / l + w.w;
@@ -23,17 +23,17 @@ fn enter(x: vec3f) -> vec3f {
 }
 
 fn de(x0: vec3f) -> f32 {
-    let scale = L.p[9].x;
-    let cycle = i32(L.p[9].y);
-    let size = vec3f(L.p[10].w, L.p[11].w, L.p[12].w);
+    let scale = L.p[FORM].x;
+    let cycle = i32(L.p[FORM].y);
+    let size = vec3f(L.p[TURN].w, L.p[TURN + 1].w, L.p[TURN + 2].w);
     var x = x0;
-    let free = L.p[9].z > 0.5;
-    var at = 16;
+    let free = free_flight();
+    var at = STOPS;
     var q: vec3f;
     if (free) {
-        q = enter(x / L.p[8].w);
-        x = vec3f(dot(L.p[16].xyz, q), dot(L.p[17].xyz, q), dot(L.p[18].xyz, q));
-        at = 20 + i32(L.p[19].z);
+        q = enter(x / view_unit());
+        x = vec3f(dot(L.p[MATRIX].xyz, q), dot(L.p[MATRIX + 1].xyz, q), dot(L.p[MATRIX + 2].xyz, q));
+        at = WALLS + i32(L.p[COUNTS].z);
     }
     var p = L.p[at].xyz + x;
     var s = 1.0;
@@ -42,10 +42,10 @@ fn de(x0: vec3f) -> f32 {
     var d = 1e9;
     trap = vec4f(0.0);
     weight = 1e-4;
-    for (var i = 0; i < 40 + i32(L.p[9].z) * 40; i++) {
+    for (var i = 0; i < 40 + i32(L.p[FORM].z) * 40; i++) {
         if (free && near) {
             let o = L.p[at + 2 * i].xyz;
-            if (dot(x, x) > 9e-4 || i + 1 >= i32(L.p[19].w)) {
+            if (dot(x, x) > 9e-4 || i + 1 >= i32(L.p[COUNTS].w)) {
                 near = false;
                 p = o + x;
             } else {
@@ -74,8 +74,8 @@ fn de(x0: vec3f) -> f32 {
                 continue;
             }
         }
-        let stop = L.p[16 + i % max(cycle, 1)].xyz;
-        if (near && dot(x, x) > L.p[16 + i % max(cycle, 1)].w) {
+        let stop = L.p[STOPS + i % max(cycle, 1)].xyz;
+        if (near && dot(x, x) > L.p[STOPS + i % max(cycle, 1)].w) {
             near = false;
             p = stop + x;
         }
@@ -115,10 +115,10 @@ fn de(x0: vec3f) -> f32 {
     trap /= weight;
     if (free) {
         // Parois de copies bien plus grandes : elles paraissent plates.
-        for (var i = 0; i < i32(L.p[9].w); i++) {
-            let f = L.p[i32(L.p[9].y) + i];
+        for (var i = 0; i < i32(L.p[FORM].w); i++) {
+            let f = L.p[i32(L.p[FORM].y) + i];
             let v = dot(f.xyz, q) + f.w;
-            d = min(d, select(abs(v), 0.25 * v, dot(f.xyz, f.xyz) > 4.0) * L.p[8].w);
+            d = min(d, select(abs(v), 0.25 * v, dot(f.xyz, f.xyz) > 4.0) * view_unit());
         }
     }
     return 0.7 * d;

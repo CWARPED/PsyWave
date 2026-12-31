@@ -44,7 +44,7 @@ impl Tempo {
         if self.bpm > 0.0 {
             self.phase = (self.phase + HOP_SECS * self.bpm / 60.0).fract();
         }
-        if self.count % EVERY == 0 && self.filled >= LEN / 2 {
+        if self.count.is_multiple_of(EVERY) && self.filled >= LEN / 2 {
             self.estimate();
         }
     }

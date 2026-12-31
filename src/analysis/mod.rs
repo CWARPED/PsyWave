@@ -47,6 +47,12 @@ pub struct Features {
     /// Numéro du bloc analysé.
     pub frame: u64,
 }
+impl Features {
+    /// Plus aucun son reçu : tout s'éteint. Les compteurs restent, sinon un faux kick partirait.
+    pub fn silenced(self) -> Self {
+        Self { onsets: self.onsets, kicks: self.kicks, surges: self.surges, ..Default::default() }
+    }
+}
 
 fn follow(v: &mut f32, target: f32, up: f32, down: f32) {
     let tau = if target > *v { up } else { down };

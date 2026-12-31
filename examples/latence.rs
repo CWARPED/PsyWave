@@ -96,6 +96,8 @@ fn main() {
             v[v.len() - 1].as_secs_f64() * 1e3
         )
     };
+    drop(pipe);
+    let _ = play.wait();
     stat("clic écrit -> reçu (lecture + capture)", raw);
     stat("clic écrit -> attaque détectée", det);
     let g: Vec<_> = grx.try_iter().collect();

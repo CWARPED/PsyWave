@@ -18,10 +18,9 @@ impl SystemAudio {
         let stop2 = stop.clone();
         let thread = std::thread::Builder::new().name("audio".into()).spawn(move || {
             // COM doit rester ouvert tant que ce fil utilise WASAPI.
-            let _com = match windows_core::init_mta() {
-                Ok(guard) => guard,
-                Err(e) => return log::error!("son : {e}"),
-            };
+            if let Err(e) = windows_core::init_mta() {
+                return log::error!("son : {e}");
+            }
             while !stop2.load(Ordering::Relaxed) {
                 if let Err(e) = listen(&input, &mut sink, &stop2) {
                     log::warn!("son interrompu : {e}");
@@ -50,7 +49,7 @@ fn wanted(devices: &DeviceEnumerator, input: &Input) -> Result<Device, WasapiErr
 /// Micros branchés. À appeler hors du fil de l'image.
 pub fn microphones() -> Vec<Mic> {
     let list = || -> Result<Vec<Mic>, WasapiError> {
-        let _com = windows_core::init_mta()?;
+        windows_core::init_mta()?;
         let all = DeviceEnumerator::new()?.get_device_collection(Direction::Capture)?;
         let mut found = vec![];
         for i in 0..all.get_nbr_devices()? {
@@ -87,7 +86,7 @@ fn listen(input: &Input, sink: &mut Sink, stop: &AtomicBool) -> Result<(), Wasap
             capture.read_from_device_to_deque(&mut bytes)?;
         }
         mono.clear();
-        for f in bytes.make_contiguous().chunks_exact(8) {
+        for f in bytes.make_contiguous().as_chunks::<8>().0 {
             let l = f32::from_le_bytes([f[0], f[1], f[2], f[3]]);
             let r = f32::from_le_bytes([f[4], f[5], f[6], f[7]]);
             let m = 0.5 * (l + r);

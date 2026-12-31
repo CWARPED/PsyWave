@@ -9,26 +9,26 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
 @fragment fn fs(@builtin(position) frag: vec4f) -> @location(0) vec4f {
     let aspect = L.res.x * L.res.w;
     var uv = ((frag.xy + L.jitter.xy) * L.res.zw * 2.0 - 1.0) * vec2f(aspect, -1.0);
-    let radius = L.p[0].x;
-    let warp = L.p[0].w;
-    let phase = L.p[1].w;
+    let radius = L.p[MAP_VIEW].x;
+    let warp = L.p[MAP_VIEW].w;
+    let phase = L.p[MAP_COUNTS].w;
     // Déformation (lente) : ondulation ample et lente, nulle au centre.
     let q = uv * 1.7;
     uv += warp * vec2f(sin(q.y * 1.3 + phase) - sin(phase), cos(q.x * 1.1 - phase * 0.8) - cos(phase * 0.8));
-    uv += L.p[5].zw; // du point de référence au centre de la vue
-    let d = vec2f(uv.x * L.p[0].y - uv.y * L.p[0].z, uv.x * L.p[0].z + uv.y * L.p[0].y);
+    uv += L.p[MAP_REF].zw; // du point de référence au centre de la vue
+    let d = vec2f(uv.x * L.p[MAP_VIEW].y - uv.y * L.p[MAP_VIEW].z, uv.x * L.p[MAP_VIEW].z + uv.y * L.p[MAP_VIEW].y);
 
     let dc = d * radius;
     let across = 2.0 * L.res.w; // un pixel, en rayons
     let px = radius * across;
-    let max_iter = u32(L.p[1].x);
-    let total = u32(L.p[1].y);
-    let skip = u32(L.p[1].z);
-    let rebase = u32(L.p[5].x);
-    let kind = u32(L.p[5].y); // 0 Mandelbrot, 1 Julia, 2 navire, 3 tricorne
-    let a = L.p[2].xy;
-    let b = L.p[2].zw;
-    let c = L.p[3].xy;
+    let max_iter = u32(L.p[MAP_COUNTS].x);
+    let total = u32(L.p[MAP_COUNTS].y);
+    let skip = u32(L.p[MAP_COUNTS].z);
+    let rebase = u32(L.p[MAP_REF].x);
+    let kind = u32(L.p[MAP_REF].y); // 0 Mandelbrot, 1 Julia, 2 navire, 3 tricorne
+    let a = L.p[MAP_AB].xy;
+    let b = L.p[MAP_AB].zw;
+    let c = L.p[MAP_C].xy;
     let d2 = cmul(d, d);
     let mirrors = kind >= 2u;
     var m = skip;
@@ -38,7 +38,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
     var grad: vec2f; // sens de fuite le plus rapide, par pixel
 
     // Écart et dérivée (deux lignes), tous deux à multiplier par 2^e.
-    var e = i32(L.p[6].x);
+    var e = i32(L.p[MAP_SCALE].x);
     var w = select(cmul(a, d) + cmul(b, d2) + cmul(c, cmul(d2, d)), vec2f(dot(a, d), dot(b, d)), mirrors);
     let slope = (a + 2.0 * cmul(b, d) + 3.0 * cmul(c, d2)) * across;
     var jx = select(vec2f(slope.x, -slope.y), a * across, mirrors);
@@ -51,8 +51,8 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
         var s = exp2(f32(max(e, -120)));
         var next = e;
         if (m > 0u && m != rebase && all(o == vec2f(0.0))) {
-            for (var i = 0; i < i32(L.p[6].z); i++) {
-                let t = L.p[16 + i];
+            for (var i = 0; i < i32(L.p[MAP_SCALE].z); i++) {
+                let t = L.p[MAP_TINY + i];
                 if (u32(t.x) == m) { scaled = t.yz * exp2(clamp(t.w - f32(e), -100.0, 60.0)); break; }
             }
             // Tout près de zéro, l'écart se multiplie par lui-même.
@@ -80,7 +80,7 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
             next = 2 * e;
         }
         let z = o + s * w;
-        let more = exp2(clamp(L.p[6].y - f32(next), -120.0, 60.0)) * select(1.0, 0.0, kind == 1u);
+        let more = exp2(clamp(L.p[MAP_SCALE].y - f32(next), -120.0, 60.0)) * select(1.0, 0.0, kind == 1u);
         let flip = select(1.0, select(-1.0, 1.0, (scaled.x + w.x >= 0.0) == (scaled.y + w.y >= 0.0)), kind == 2u) * select(1.0, -1.0, kind == 3u);
         let was = select(1.0, select(-1.0, 1.0, (o.x >= 0.0) == (o.y >= 0.0)), kind == 2u) * select(1.0, -1.0, kind == 3u);
         let nx = 2.0 * (z.x * jx - z.y * jy) + vec2f(more * across, 0.0);
@@ -168,8 +168,8 @@ fn cmul(a: vec2f, b: vec2f) -> vec2f {
     let nrm = grad / dl;
     let light = clamp(0.5 + 0.5 * dot(nrm, light_dir), 0.0, 1.0);
 
-    let lo = L.p[3].z;
-    let hi = L.p[3].w;
+    let lo = L.p[MAP_C].z;
+    let hi = L.p[MAP_C].w;
     let x = max(mu - lo, 0.0) / max(hi - lo, 1.0);
     let t = L.color.x + 0.85 * log(1.0 + 2.5 * x) - 0.1 * min(lo - mu, 0.0) / max(hi - lo, 1.0);
     var col = palette(t);

@@ -6,6 +6,7 @@
 use super::Rng;
 use super::big::Big;
 use super::dd::Dd;
+use super::slots::{MAP_AB, MAP_C, MAP_COUNTS, MAP_REF, MAP_SCALE, MAP_TINY, MAP_VIEW, Params};
 
 /// Fin du voyage, bien avant la limite de précision (~1e-18 pour le calcul GPU).
 pub const END_RADIUS: f64 = 1e-13;
@@ -53,6 +54,25 @@ pub enum Formula {
     Ship,
     /// Symétrie miroir à chaque tour.
     Tricorn,
+}
+
+impl Formula {
+    /// Numéro, pour le shader et pour `Plan::pack`.
+    pub fn code(self) -> f64 {
+        match self {
+            Formula::Mandelbrot => 0.0,
+            Formula::Julia(_) => 1.0,
+            Formula::Ship => 2.0,
+            Formula::Tricorn => 3.0,
+        }
+    }
+}
+
+/// Ondulation lente de l'image : ampleur et phase.
+#[derive(Clone, Copy, Default)]
+pub struct Ripple {
+    pub size: f32,
+    pub phase: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -388,15 +408,10 @@ pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
 /// Une destination en une suite de nombres, pour voyager entre deux fils du navigateur.
 impl Plan {
     pub fn pack(&self) -> Vec<f64> {
-        let (kind, c) = match self.formula {
-            Formula::Mandelbrot => (0.0, [0.0; 2]),
-            Formula::Julia(c) => (1.0, c),
-            Formula::Ship => (2.0, [0.0; 2]),
-            Formula::Tricorn => (3.0, [0.0; 2]),
-        };
+        let c = if let Formula::Julia(c) = self.formula { c } else { [0.0; 2] };
         let mut v = vec![
             self.id as f64,
-            kind,
+            self.formula.code(),
             c[0],
             c[1],
             self.start_radius,
@@ -430,14 +445,16 @@ impl Plan {
             center_low: [head[8], head[9]],
             tiny: vec![],
             levels: levels
-                .chunks_exact(7)
+                .as_chunks::<7>()
+                .0
+                .iter()
                 .map(|l| {
                     let l: [f32; 7] = std::array::from_fn(|i| l[i] as f32);
                     let [lo, hi, max_iter, inside, busy, flat, mean] = l;
                     Level { lo, hi, max_iter, inside, busy, flat, mean }
                 })
                 .collect(),
-            orbit: orbit.chunks_exact(2).map(|z| [z[0], z[1]]).collect(),
+            orbit: orbit.as_chunks::<2>().0.iter().map(|z| [z[0], z[1]]).collect(),
         })
     }
 }
@@ -453,6 +470,10 @@ pub struct Skip {
 }
 
 impl Plan {
+    /// Vrai si une trajectoire de recalage suit celle du centre.
+    pub(super) fn tail(&self) -> bool {
+        self.rebase > 0
+    }
     pub fn level(&self, radius: f64) -> Level {
         let p = (self.start_radius / radius).log2().clamp(0.0, self.levels.len() as f64 - 1.001);
         let (i, f) = (p as usize, p.fract() as f32);
@@ -566,27 +587,18 @@ impl Plan {
 
     /// Paramètres du rendu communs aux voyages et à la carte libre. Les écarts partent avec
     /// leur exposant : le 32 bits ne descend pas sous 1e-38.
-    pub(super) fn lay(
-        &self,
-        p: &mut [[f32; 4]],
-        radius: f64,
-        reach: f64,
-        level: &Level,
-        turn: f32,
-        warp: f32,
-        phase: f32,
-    ) {
+    pub(super) fn lay(&self, p: &mut Params, radius: f64, reach: f64, level: &Level, turn: f32, ripple: Ripple) {
         let s = self.skip(radius, reach);
         let size = s.a.iter().chain(&s.b).fold(0.0f64, |m, v| m.max(v.abs()));
         let exp = if size > 0.0 { size.log2() } else { radius.log2() }.floor();
         let k = |v: f64| (v * (-exp).exp2()) as f32;
-        p[0] = [radius as f32, turn.cos(), turn.sin(), warp];
-        p[1] = [level.max_iter, self.orbit.len() as f32, s.n as f32, phase];
-        p[2] = [k(s.a[0]), k(s.a[1]), k(s.b[0]), k(s.b[1])];
-        p[3] = [k(s.c[0]), k(s.c[1]), level.lo, level.hi];
-        p[5] = [self.rebase as f32, self.formula.code() as f32, 0.0, 0.0];
-        p[6] = [exp as f32, radius.log2() as f32, self.tiny.len() as f32, 0.0];
-        p[super::STOPS..super::STOPS + self.tiny.len()].copy_from_slice(&self.tiny);
+        p[MAP_VIEW] = [radius as f32, turn.cos(), turn.sin(), ripple.size];
+        p[MAP_COUNTS] = [level.max_iter, self.orbit.len() as f32, s.n as f32, ripple.phase];
+        p[MAP_AB] = [k(s.a[0]), k(s.a[1]), k(s.b[0]), k(s.b[1])];
+        p[MAP_C] = [k(s.c[0]), k(s.c[1]), level.lo, level.hi];
+        p[MAP_REF] = [self.rebase as f32, self.formula.code() as f32, 0.0, 0.0];
+        p[MAP_SCALE] = [exp as f32, radius.log2() as f32, self.tiny.len() as f32, 0.0];
+        p[MAP_TINY..MAP_TINY + self.tiny.len()].copy_from_slice(&self.tiny);
     }
 }
 

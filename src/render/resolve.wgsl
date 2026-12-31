@@ -19,17 +19,17 @@ fn previous(uv: vec2f, depth: f32) -> vec2f {
     let s = (uv * 2.0 - 1.0) * vec2f(aspect, -1.0);
     var o: vec2f;
     if (L.color.y < 0.5) {
-        let k = L.p[4].xy;
-        let v = s + L.p[5].zw;
-        o = vec2f(v.x * k.x - v.y * k.y, v.x * k.y + v.y * k.x) - L.p[4].zw;
+        let k = L.p[MAP_MOVE].xy;
+        let v = s + L.p[MAP_REF].zw;
+        o = vec2f(v.x * k.x - v.y * k.y, v.x * k.y + v.y * k.x) - L.p[MAP_MOVE].zw;
     } else {
-        let fov = L.p[1].w;
-        let rd = normalize(L.p[3].xyz + fov * (s.x * L.p[1].xyz + s.y * L.p[2].xyz));
+        let fov = fov_width();
+        let rd = normalize(L.p[AHEAD].xyz + fov * (s.x * L.p[RIGHT].xyz + s.y * L.p[UP].xyz));
         // En unités de vue : compté dans le monde, l'écart passerait sous la borne en
         // profondeur, et l'ancienne image glisserait par-dessus la nouvelle.
-        let w = (L.p[0].xyz - L.p[4].xyz) / L.p[8].w + rd * depth;
-        let z = max(dot(w, L.p[7].xyz), 1e-4) * fov;
-        o = vec2f(dot(w, L.p[5].xyz), dot(w, L.p[6].xyz)) / z;
+        let w = (L.p[EYE].xyz - L.p[OLD_EYE].xyz) / view_unit() + rd * depth;
+        let z = max(dot(w, L.p[OLD_AHEAD].xyz), 1e-4) * fov;
+        o = vec2f(dot(w, L.p[OLD_RIGHT].xyz), dot(w, L.p[OLD_UP].xyz)) / z;
     }
     return (o * vec2f(1.0 / aspect, -1.0)) * 0.5 + 0.5;
 }

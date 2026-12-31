@@ -4,6 +4,7 @@ use psywave::scene::folds::{Fold, Trip};
 use psywave::scene::free::Hand;
 use psywave::scene::infinite::Dive;
 use psywave::scene::orbit::{self, Orbiter, Pilot, Shape};
+use psywave::scene::slots::{MAP_MOVE, MAP_REF};
 use psywave::scene::trips::TRIPS;
 use psywave::scene::{Director, Kind, Rng, STEER_TIME, Spring, flight};
 use psywave::settings::MAX_SPEED;
@@ -29,7 +30,7 @@ impl Shaky {
     fn step(&mut self, i: usize) -> Pilot {
         let Some((rng, s, want)) = &mut self.0 else { return Pilot::default() };
         // Parfois la même direction tenue dix secondes.
-        if i % 600 < 300 && i % 40 == 0 || i % 600 == 300 {
+        if i % 600 < 300 && i.is_multiple_of(40) || i % 600 == 300 {
             *want = [0; 2].map(|_| rng.below(3) as f32 - 1.0);
         }
         s.iter_mut().zip(*want).for_each(|(s, w)| s.step(w, 1.0 / 60.0, STEER_TIME));
@@ -349,7 +350,7 @@ fn une_seule_fractale_2d_repart_ailleurs_sans_changer() {
         std::thread::sleep(std::time::Duration::from_micros(500));
     }
     assert!(restarts >= 2, "{restarts}");
-    d.next();
+    d.next_kind();
 }
 
 #[test]
@@ -497,7 +498,7 @@ fn carte_libre_sans_saut() {
             let p = &v.layers.iter().flatten().next().unwrap().params;
             assert!(p.iter().flatten().all(|v| v.is_finite()));
             // Déplacement du centre de l'image depuis la précédente.
-            let (k, s, o) = (p[4], p[5], [p[4][2], p[4][3]]);
+            let (k, s, o) = (p[MAP_MOVE], p[MAP_REF], [p[MAP_MOVE][2], p[MAP_MOVE][3]]);
             let c = [s[2] * k[0] - s[3] * k[1] - o[0], s[2] * k[1] + s[3] * k[0] - o[1]];
             jump = jump.max(c[0].hypot(c[1]));
             deep = deep.min(d.radius().unwrap());

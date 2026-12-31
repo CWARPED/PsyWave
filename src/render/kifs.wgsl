@@ -38,7 +38,7 @@ fn folded(v: vec3f, n: i32) -> vec3f {
 }
 fn trunk(p: vec3f, scale: f32) -> f32 {
     let h = clamp(p.y, 0.0, 1.0);
-    return length(p - vec3f(0.0, h, 0.0)) - L.p[13].x * (1.0 + h * (1.0 / scale - 1.0));
+    return length(p - vec3f(0.0, h, 0.0)) - L.p[SKY_UP].x * (1.0 + h * (1.0 / scale - 1.0));
 }
 fn blend(a: f32, b: f32, k: f32) -> f32 {
     let h = max(k - abs(a - b), 0.0) / k;
@@ -50,7 +50,7 @@ fn blend(a: f32, b: f32, k: f32) -> f32 {
 fn enter(x: vec3f) -> vec3f {
     var q = x;
     cut = 1e9;
-    for (var i = 20; i < 20 + i32(L.p[19].z); i++) {
+    for (var i = WALLS; i < WALLS + i32(L.p[COUNTS].z); i++) {
         let w = L.p[i];
         let l = select(1.0, length(w.xyz), dot(w.xyz, w.xyz) > 4.0);
         let d = dot(q, w.xyz) / l + w.w;
@@ -61,9 +61,9 @@ fn enter(x: vec3f) -> vec3f {
 }
 
 fn de(x: vec3f) -> f32 {
-    let scale = L.p[9].x;
-    let shift = vec3f(L.p[10].w, L.p[11].w, L.p[12].w);
-    var p = L.p[8].xyz + x;
+    let scale = L.p[FORM].x;
+    let shift = vec3f(L.p[TURN].w, L.p[TURN + 1].w, L.p[TURN + 2].w);
+    var p = L.p[ORIGIN].xyz + x;
     var s = 1.0;
     trap = vec4f(0.0);
     weight = 1e-4;
@@ -71,15 +71,15 @@ fn de(x: vec3f) -> f32 {
     var near = false;
     var e = x;
     var steps = 0;
-    if (L.p[9].z > 0.5) {
+    if (free_flight()) {
         // Vol libre : les tours plus grands que la vue se résument à quelques parois, puis à
         // une rotation. L'arbre suit ensuite l'écart à la caméra, tour par tour.
-        let q = enter(x / L.p[8].w);
-        e = vec3f(dot(L.p[16].xyz, q), dot(L.p[17].xyz, q), dot(L.p[18].xyz, q));
-        p = vec3f(L.p[16].w, L.p[17].w, L.p[18].w) + e;
-        s = L.p[19].x;
-        start = i32(L.p[19].y);
-        steps = 20 + i32(L.p[19].z);
+        let q = enter(x / view_unit());
+        e = vec3f(dot(L.p[MATRIX].xyz, q), dot(L.p[MATRIX + 1].xyz, q), dot(L.p[MATRIX + 2].xyz, q));
+        p = vec3f(L.p[MATRIX].w, L.p[MATRIX + 1].w, L.p[MATRIX + 2].w) + e;
+        s = L.p[COUNTS].x;
+        start = i32(L.p[COUNTS].y);
+        steps = WALLS + i32(L.p[COUNTS].z);
         near = FOLD == 5;
     }
     var d = 0.0;
@@ -93,9 +93,9 @@ fn de(x: vec3f) -> f32 {
             let side = select(vec2f(-1.0), vec2f(1.0), o >= vec2f(0.0));
             let over = side * e.xz < -abs(o);
             let m = select(side * e.xz, -side * e.xz - 2.0 * abs(o), over);
-            e = scale * vec3f(dot(L.p[10].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[11].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[12].xyz, vec3f(m.x, e.y, m.y)));
-            near = i + 1 < i32(L.p[19].w);
-            if (near) { p = L.p[steps + i + 1].xyz + e; } else { p = folded(p, i); p = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p)) - shift; }
+            e = scale * vec3f(dot(L.p[TURN].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[TURN + 1].xyz, vec3f(m.x, e.y, m.y)), dot(L.p[TURN + 2].xyz, vec3f(m.x, e.y, m.y)));
+            near = i + 1 < i32(L.p[COUNTS].w);
+            if (near) { p = L.p[steps + i + 1].xyz + e; } else { p = folded(p, i); p = scale * vec3f(dot(L.p[TURN].xyz, p), dot(L.p[TURN + 1].xyz, p), dot(L.p[TURN + 2].xyz, p)) - shift; }
             s *= scale;
             tint(p, s);
             d = blend(d, trunk(p, scale) / s, 0.10 / s);
@@ -104,11 +104,11 @@ fn de(x: vec3f) -> f32 {
             continue;
         }
         p = folded(p, i);
-        let q = scale * vec3f(dot(L.p[10].xyz, p), dot(L.p[11].xyz, p), dot(L.p[12].xyz, p));
+        let q = scale * vec3f(dot(L.p[TURN].xyz, p), dot(L.p[TURN + 1].xyz, p), dot(L.p[TURN + 2].xyz, p));
         p = q - shift;
-        if (FOLD == 6 && (i & 1) == 0 && L.p[9].z > 0.5) {
+        if (FOLD == 6 && (i & 1) == 0 && free_flight()) {
             // Une petite coupure cache peu de chose : on la relâche peu à peu, sinon elle freine tout.
-            let size = s * scale * L.p[8].w;
+            let size = s * scale * view_unit();
             cut = min(cut, abs(q.z - 0.5 * shift.z) / size + 0.5 * smoothstep(0.15, 1.0, size));
         }
         if ((FOLD == 0 || (FOLD == 6 && (i & 1) == 0)) && q.z < 0.5 * shift.z) { p.z = q.z; }

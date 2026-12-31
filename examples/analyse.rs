@@ -7,7 +7,7 @@ fn main() {
             .args(["-v", "error", "-i", &p, "-ac", "1", "-ar", "48000", "-f", "f32le", "-"])
             .output()
             .expect("ffmpeg");
-        let x: Vec<f32> = out.stdout.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let x: Vec<f32> = out.stdout.as_chunks().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         let mut a = Analyzer::new();
         let (mut n, mut sum, mut hi) = (0u32, [0.0f32; 5], [0u32; 5]);
         let (mut surges, mut last, mut bpms) = (vec![], 0, vec![]);
