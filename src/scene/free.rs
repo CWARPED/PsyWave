@@ -835,11 +835,12 @@ impl Body {
 }
 
 /// Caméra libre dans un volume.
+#[derive(Clone)]
 pub struct Fly {
     pub body: Body,
     pub at: D3,
     /// Repère de la caméra ; `pos` ne sert pas.
-    cam: Camera,
+    pub cam: Camera,
     old: (D3, Camera),
     /// Échelle de la vue : profondeur moyenne de ce qu'on regarde.
     pub unit: f64,
@@ -855,11 +856,11 @@ pub struct Fly {
     grain: f64,
     /// Échelle des couleurs : suit celle de la vue, mais seulement quand on avance, pour
     /// que les couleurs restent collées à la matière quand on s'arrête ou qu'on regarde autour.
-    tone: f64,
+    pub tone: f64,
     /// Largeur de la fenêtre des couleurs : part de celle des voyages, sans saut.
     window: f32,
     /// Direction de la lumière, fixe dans la matière.
-    sun: D3,
+    pub sun: D3,
     /// Repère du ciel (haut, avant), fixe lui aussi : la brume prend ses couleurs.
     sky: [D3; 2],
     /// Part des couleurs habituelles, vues de loin (volumes à une seule échelle).

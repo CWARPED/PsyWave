@@ -544,6 +544,13 @@ impl Director {
             _ => None,
         }
     }
+    /// Caméra du vol libre (essais).
+    pub fn fly(&mut self) -> Option<&mut Fly> {
+        match self.layers[self.current].as_mut().map(|l| &mut l.scene) {
+            Some(Scene::Fly(f)) => Some(f),
+            _ => None,
+        }
+    }
     /// État interne du contrôle manuel, pour repérer la cause d'un saut d'image (essais).
     pub fn inner(&self) -> String {
         match self.layer().map(|l| &l.scene) {
