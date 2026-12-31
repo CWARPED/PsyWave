@@ -290,6 +290,7 @@ fn colors(ui: &mut Ui, s: &mut Settings, now: &Now) {
             s.palette = i;
         }
     }
+    ui.checkbox(&mut s.drift, "Défilement des couleurs");
     ui.checkbox(&mut s.evolve, "Couleurs évolutives");
     ui.add_enabled_ui(s.evolve, |ui| {
         slide(ui, "Une palette", &mut s.palette_secs, 5.0..=120.0, 5.0, time);

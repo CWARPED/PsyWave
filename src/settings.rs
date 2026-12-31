@@ -17,6 +17,8 @@ pub struct Settings {
     pub mouse: f32,
     /// Regard haut et bas inversés (souris et manette).
     pub invert: bool,
+    /// Le dégradé avance de lui-même, même à l'arrêt.
+    pub drift: bool,
     pub evolve: bool,
     /// Durée d'une palette quand les couleurs évoluent, en secondes.
     pub palette_secs: f32,
@@ -51,6 +53,7 @@ impl Default for Settings {
             speed: 1.0,
             mouse: 1.0,
             invert: false,
+            drift: true,
             evolve: false,
             palette_secs: 30.0,
             intensity: 1.0,
@@ -132,6 +135,7 @@ impl Settings {
         put("souris", self.mouse.to_string());
         put("regard_inverse", self.invert.to_string());
         put("palette", self.palette.to_string());
+        put("defilement_couleurs", self.drift.to_string());
         put("couleurs_evolutives", self.evolve.to_string());
         put("palette_secondes", self.palette_secs.to_string());
         put("intensite", self.intensity.to_string());
@@ -188,6 +192,7 @@ impl Settings {
                 "vitesse" => num(v, &mut s.speed, 0.0, MAX_SPEED),
                 "souris" => num(v, &mut s.mouse, 0.2, 3.0),
                 "regard_inverse" => flag(v, &mut s.invert),
+                "defilement_couleurs" => flag(v, &mut s.drift),
                 "couleurs_evolutives" => flag(v, &mut s.evolve),
                 "palette_secondes" => num(v, &mut s.palette_secs, 5.0, 120.0),
                 "intensite" => num(v, &mut s.intensity, 0.0, 1.5),
@@ -228,6 +233,7 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.cycle.auto = false;
     s.brightness = 1.15;
     s.speed = 0.25;
+    s.drift = false;
     (s.contrast, s.saturation) = (1.2, 0.35);
     s.mic = true;
     s.check_updates = false;

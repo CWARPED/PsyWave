@@ -501,6 +501,7 @@ impl App {
         d.cycle = s.cycle;
         d.pilot.speed = s.speed;
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
+        d.drift = s.drift;
         if let Some(screen) = &mut self.screen {
             let r = &mut screen.renderer;
             r.quality = s.quality();

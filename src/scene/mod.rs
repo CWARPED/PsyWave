@@ -283,6 +283,8 @@ pub struct Director {
     /// Temps passé sur la fractale actuelle, toutes destinations confondues.
     stay: f32,
     pub cycle: Cycle,
+    /// Le dégradé avance de lui-même, plus vite avec le kick et la basse.
+    pub drift: bool,
     pub evolve: bool,
     corners: f32,
     pub palette_secs: f32,
@@ -371,6 +373,7 @@ impl Director {
             shown: PALETTES[0],
             stay: 0.0,
             cycle: Cycle::default(),
+            drift: true,
             evolve: false,
             corners: 1.0,
             palette_secs: 30.0,
@@ -691,8 +694,7 @@ impl Director {
         self.hand = hand;
         for (l, hand) in self.layers.iter_mut().zip(&hands) {
             let Some(l) = l else { continue };
-            // En vol libre, une palette qui avance ferait glisser les couleurs sur la matière.
-            if self.evolve || !matches!(l.scene, Scene::Fly(_)) {
+            if self.drift {
                 l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
             }
             match &mut l.scene {

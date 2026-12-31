@@ -311,6 +311,7 @@ impl App {
         d.pilot.speed = s.speed;
         d.invert = s.invert;
         (d.evolve, d.palette_secs, d.intensity, d.soft) = (s.evolve, s.palette_secs, s.intensity, s.soft);
+        d.drift = s.drift;
         let r = &mut self.renderer;
         r.quality = s.quality();
         r.adapt.enabled = s.auto_scale;
