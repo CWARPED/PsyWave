@@ -1,0 +1,51 @@
+# À chaque envoi : mise en forme, erreurs courantes et essais, sur Linux, Windows et navigateur.
+# Aucun paquet n'est construit ni signé ici : la clé de signature reste chez l'auteur.
+name: Vérifier
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Version fixe : une nouvelle version de clippy ne doit pas faire échouer un code inchangé.
+  RUST: 1.98.1
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    name: Linux et navigateur
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install "$RUST" --profile minimal -c clippy,rustfmt -t wasm32-unknown-unknown && rustup default "$RUST"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo clippy --locked -p psywave-web --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo test --locked --release
+
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install $env:RUST --profile minimal -c clippy; rustup default $env:RUST
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --lib --bins --tests -- -D warnings
+      # Les longs trajets de caméra sont déjà essayés sous Linux.
+      - run: cargo test --locked --release --lib --bins --test analysis -- --skip sans_fond
