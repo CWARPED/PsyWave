@@ -47,6 +47,8 @@ Settings are stored in `~/.config/psywave/reglages.txt` (Linux) or `%APPDATA%\Ps
 
 Since 0.3.0, PsyWave checks for a newer version at startup and replaces the **Réglages** button with **Mise à jour disponible** ("update available"). Nothing is installed without a click: **Mettre à jour** (update), then **Redémarrer** (restart). Your settings are kept.
 
+Every release is signed with a key that is not on GitHub: after 0.5.0, the app refuses any update whose signature is wrong or missing. To check by hand: `minisign -Vm SHA256SUMS.txt -p packaging/psywave.pub`, then `sha256sum -c --ignore-missing SHA256SUMS.txt`.
+
 This check only contacts GitHub. You can turn it off in the settings, under the Image tab.
 
 ## Build
@@ -69,6 +71,7 @@ You need `rustup target add wasm32-unknown-unknown` and `cargo install wasm-bind
 - `src/audio`: PC audio or a microphone, through PipeWire (Linux) or WASAPI (Windows).
 - `src/analysis`: bass, mids, treble, volume, onsets, tempo, loud passages.
 - `src/scene`: turns the music into motion; zoom paths and 3D camera.
+- `src/scene/slots.rs`: layout of the parameters sent to the card, shared with the shaders.
 - `src/render`: graphics card only (WGSL).
 - `web`: browser version, reusing the analysis, scenes and rendering.
 - `src/update.rs`: updates from the versions published on GitHub.

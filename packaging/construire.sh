@@ -1,11 +1,15 @@
 #!/usr/bin/env bash
 # Construit les paquets Linux et Windows dans dist/, sans rien installer sur le système.
-# Il faut : podman, cargo-xwin, cargo-about, zip, et lld-link + llvm-rc (brew install llvm lld).
+# Il faut : podman, cargo-xwin, cargo-about, zip, lld-link + llvm-rc et minisign (brew install llvm lld minisign).
+# La clé qui signe les mises à jour reste sur ce PC, hors du dépôt et jamais sur GitHub. Perdue,
+# les versions installées ne pourraient plus se mettre à jour seules : en garder une copie.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export PATH="$PATH:/home/linuxbrew/.linuxbrew/bin"
 V=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 CARGO=${CARGO_HOME:-$HOME/.cargo} RUSTUP=${RUSTUP_HOME:-$HOME/.rustup}
+CLE=${PSYWAVE_CLE:-$HOME/.config/psywave-signature/psywave.key}
+[ -r "$CLE" ] || { echo "Clé de signature absente : $CLE" >&2; exit 1; }
 OUT=$PWD/dist TMP=$PWD/target/paquets
 rm -rf "$OUT" "$TMP"; mkdir -p "$OUT" "$TMP"
 # Chemins personnels retirés des binaires.
@@ -56,4 +60,7 @@ crlf() { sed 's/\r$//; s/$/\r/' "$1" > "$W/$2"; }
 crlf packaging/LISEZMOI.txt LISEZMOI.txt; crlf LICENSE LICENSE.txt; crlf "$TMP/LICENCES-TIERCES.txt" LICENCES-TIERCES.txt
 (cd "$TMP" && zip -qr "$OUT/PsyWave-$V-windows-x64.zip" "$(basename "$W")")
 (cd "$OUT" && sha256sum PsyWave-* > SHA256SUMS.txt)
+minisign -S -s "$CLE" -m "$OUT/SHA256SUMS.txt" -t "PsyWave $V"
+# La clé publique embarquée dans l'appli doit accepter cette signature.
+minisign -V -q -p packaging/psywave.pub -m "$OUT/SHA256SUMS.txt" || { echo "Signature refusée par packaging/psywave.pub." >&2; exit 1; }
 ls -la "$OUT"

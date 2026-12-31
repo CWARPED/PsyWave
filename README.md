@@ -39,6 +39,8 @@ Les réglages sont gardés dans `~/.config/psywave/reglages.txt` (Linux) ou `%AP
 
 À partir de la 0.3.0, PsyWave cherche au démarrage s'il existe une version plus récente et affiche « Mise à jour disponible » à la place du bouton Réglages. Rien n'est installé sans un clic : **Mettre à jour**, puis **Redémarrer**. Les réglages sont conservés.
 
+Chaque version est signée par une clé qui n'est pas sur GitHub : après la 0.5.0, l'appli refuse toute mise à jour dont la signature est fausse ou absente. Pour vérifier soi-même : `minisign -Vm SHA256SUMS.txt -p packaging/psywave.pub`, puis `sha256sum -c --ignore-missing SHA256SUMS.txt`.
+
 Cette recherche interroge seulement GitHub. Elle se désactive dans Réglages, onglet Image.
 
 ## Compiler
@@ -62,6 +64,7 @@ Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindge
 - `src/analysis` : graves, médiums, aigus, volume, attaques, tempo, passages forts.
 - `web/telephone.sh` : ouvre la version navigateur aux appareils du même réseau.
 - `src/scene` : traduit la musique en mouvements ; trajets de zoom et caméra 3D.
+- `src/scene/slots.rs` : plan des paramètres envoyés à la carte, partagé avec les shaders.
 - `src/render` : carte graphique uniquement (WGSL).
 - `web` : version navigateur, qui réutilise l'analyse, les scènes et le rendu.
 - `src/update.rs` : mise à jour depuis les versions publiées sur GitHub.
@@ -69,6 +72,8 @@ Il faut `rustup target add wasm32-unknown-unknown` et `cargo install wasm-bindge
 ## Essais
 
     cargo test --release
+    cargo fmt --all --check && cargo clippy --all-targets -- -D warnings   # vérifiés à chaque envoi
+    cargo run --release --example empreinte                  # avant / après un remaniement : doit être identique
     cargo run --release --example analyse -- morceau.flac    # tempo, attaques, niveaux
     cargo run --release --example latence -- NOM_SORTIE      # retard de capture
     cargo run --release --example banc -- morceau.flac 2560 1440 60 30 60 captures/x
