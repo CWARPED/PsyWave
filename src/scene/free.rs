@@ -507,7 +507,7 @@ impl World {
     /// Ce que la carte graphique doit savoir du voisinage de la caméra.
     /// Renvoie où commencent les parois plates, et leur nombre.
     /// `close` : distance à la matière, qui fixe la précision utile.
-    fn track(&self, eye: D3, unit: f64, close: f64, out: &mut [[f32; 4]]) -> [f32; 2] {
+    fn track(&self, eye: D3, unit: f64, close: f64, tone: f64, out: &mut [[f32; 4]]) -> [f32; 2] {
         let s = &self.shape;
         let mut w = Walk::new(self, eye, unit, 12.0);
         let mut n = 0;
@@ -516,7 +516,7 @@ impl World {
             // Miroirs : tous les tours plus grands que la vue se résument aux parois visibles.
             let scale = unit.min(10.0 * close);
             // La seconde borne garde à la carte tous les tours qui comptent dans les couleurs.
-            while w.k * scale < 0.06 && w.k * unit < 0.25 && n < DEEP && w.walls.len() < 60 {
+            while w.k * scale < 0.06 && w.k * tone < 0.05 && n < DEEP && w.walls.len() < 60 {
                 w.turn(s, n);
                 n += 1;
             }
@@ -853,6 +853,13 @@ pub struct Fly {
     tick: u8,
     /// Plus petite échelle utile ici, lissée (logarithme).
     grain: f64,
+    /// Échelle des couleurs : suit celle de la vue, mais seulement quand on avance, pour
+    /// que les couleurs restent collées à la matière quand on s'arrête ou qu'on regarde autour.
+    tone: f64,
+    /// Largeur de la fenêtre des couleurs : part de celle des voyages, sans saut.
+    window: f32,
+    /// Direction de la lumière, fixe dans la matière.
+    sun: D3,
     /// Part des couleurs habituelles, vues de loin (volumes à une seule échelle).
     classic: f32,
     /// Temps restant pour se remettre face à la forme.
@@ -893,6 +900,9 @@ impl Fly {
             ray: 0,
             tick: 0,
             grain: 0.0,
+            tone: unit,
+            window: 0.55,
+            sun: Z,
             classic: far_look(unit),
             facing: 0.0,
             lost: 0.0,
@@ -985,6 +995,7 @@ impl Fly {
         let from = self.at;
         self.travel(glide.map(|v| v * self.unit));
         self.glide = plus(self.at, from, -1.0).map(|v| v / self.unit);
+        let moved = dd(self.glide, self.glide).sqrt();
 
         // Échelle de la vue, quelques rayons par image.
         for _ in 0..3 {
@@ -1001,8 +1012,45 @@ impl Fly {
         // D'autant plus vite que l'écart est grand : un zoom rapide ne la sème pas.
         let gap = (want / self.unit).ln();
         self.unit *= (gap * (1.0 - (-f64::from(dt) * (2.0 + 3.0 * gap.abs()).min(8.0 / gap.abs().max(1e-9))).exp())).exp();
-        self.classic += (far_look(self.unit) - self.classic) * (1.0 - (-dt / 0.9).exp());
+        self.follow(moved, dt);
+        self.window += (0.25 - self.window) * (1.0 - (-dt / 0.7).exp());
+        self.classic += (far_look(self.tone) - self.classic) * (1.0 - (-dt / 0.9).exp());
         self.reroot();
+    }
+
+    /// Couleurs et lumière ne changent qu'avec le chemin parcouru (en unités de vue).
+    fn follow(&mut self, moved: f64, dt: f32) {
+        let gap = (self.unit / self.tone).ln();
+        let pull = 1.0 - (-2.5 * moved).exp();
+        // Trop loin de l'échelle vue, les couleurs deviendraient unies : on rattrape l'excès.
+        let excess = gap - gap.clamp(-1.2, 1.2);
+        self.tone *= (gap * pull + excess * (1.0 - (-f64::from(dt) / 0.5).exp())).exp();
+        // La lumière ne tourne que si elle finirait derrière ce qu'on regarde.
+        let want = self.lamp(0.8);
+        let cos = dd(self.sun, want).clamp(-1.0, 1.0);
+        let wide = cos.acos() - 1.2;
+        if wide > 0.0 {
+            let side = plus(want, self.sun, -cos);
+            let l = dd(side, side).sqrt().max(1e-9);
+            let (sin, cos) = (wide * (1.0 - (-1.2 * moved).exp())).sin_cos();
+            self.sun = plus(self.sun.map(|v| v * cos), side, sin / l);
+        }
+    }
+    /// Lumière portée par la caméra.
+    fn lamp(&self, a: f64) -> D3 {
+        let c = &self.cam;
+        let v = [0.9 * a.cos(), 0.7, -0.35 + 0.5 * a.sin()];
+        let d = [0, 1, 2].map(|i| f64::from(c.right[i]) * v[0] + f64::from(c.up[i]) * v[1] + f64::from(c.fwd[i]) * v[2]);
+        let l = dd(d, d).sqrt();
+        d.map(|x| x / l)
+    }
+    /// À la prise des commandes, la lumière reste où elle était (voir `march.wgsl::sunlight`).
+    pub fn light(&mut self, time: f32) {
+        let a = f64::from(time * 0.07);
+        self.sun = match self.body {
+            Body::Fold(_) => self.lamp(a),
+            Body::Orbit(..) => [a.cos() * 0.8, a.sin() * 0.8, 0.6],
+        };
     }
 
     /// Très profond : l'origine passe sur une copie plus petite, sans que l'image change.
@@ -1029,6 +1077,8 @@ impl Fly {
         (self.glide, self.slide, self.toward) = (m.turn(self.glide), m.turn(self.slide), m.turn(self.toward));
         self.edge = 3.0 + 2.0 * dd(m.at, m.at).sqrt();
         self.unit *= m.k;
+        self.tone *= m.k;
+        self.sun = m.turn(self.sun);
         self.clearance *= m.k;
         self.depths = self.depths.map(|d| d + m.k.ln());
         self.grain += m.k.ln();
@@ -1137,11 +1187,13 @@ impl Fly {
         p[4] = e(thin(plus(self.old.0, self.at, -1.0)), 0.0);
         (p[5], p[6], p[7]) = (e(o.right, 0.0), e(o.up, 0.0), e(o.fwd, 0.0));
         p[8] = e(thin(self.at), self.unit as f32);
+        p[14] = [self.tone as f32, self.window, 0.0, 0.0];
+        p[15] = e(thin(self.sun), 0.0);
         let track = super::STOPS;
         match &self.body {
             Body::Fold(w) => {
                 super::shape_rows(&w.shape, p);
-                let [from, flats] = w.track(self.at, self.unit, self.clearance, &mut p[track..]);
+                let [from, flats] = w.track(self.at, self.unit, self.clearance, self.tone, &mut p[track..]);
                 p[9] = [w.shape.scale, from, 1.0, flats];
             }
             Body::Orbit(s, a, b) => {
@@ -1506,7 +1558,7 @@ fn carte_fidele() {
                 let Body::Fold(w) = &f.body else { unreachable!() };
                 let s = w.shape;
                 let mut out = [[0.0f32; 4]; TRACK];
-                w.track(f.at, f.unit, f.clearance, &mut out);
+                w.track(f.at, f.unit, f.clearance, f.tone, &mut out);
                 most = most.max(out[3][2] as u32);
                 let mut bad = 0;
                 for _ in 0..200 {

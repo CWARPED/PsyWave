@@ -12,8 +12,10 @@ fn closest() -> f32 { return select(0.02, L.p[2].w, L.p[9].z > 0.5); }
 // avec un poids continu, pour que l'échange de caméra soit invisible.
 fn tint(p: vec3f, s: f32) {
     if (!painting) { return; }
-    let x = log(s * L.p[8].w);
-    let w = share * exp(-0.55 * (x - 1.4) * (x - 1.4));
+    // En vol libre, une fenêtre plus large : les couleurs changent moins vite en avançant.
+    let free = L.p[9].z > 0.5;
+    let x = log(s * select(L.p[8].w, L.p[14].x, free));
+    let w = share * exp(-select(0.55, L.p[14].y, free) * (x - 1.4) * (x - 1.4));
     let r2 = dot(p, p);
     trap += w * vec4f(abs(p), r2) / (1.0 + 0.3 * r2);
     weight += w;
@@ -101,6 +103,7 @@ fn ray(px: vec2f) -> Ray {
 }
 fn sunlight() -> vec3f {
     // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
+    if (L.p[9].z > 0.5) { return L.p[15].xyz; }
     let la = L.jitter.z * 0.07;
     let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
     return select(normalize(vec3f(cos(la), sin(la), 0.75)), cam * normalize(vec3f(0.9 * cos(la), 0.7, -0.35 + 0.5 * sin(la))), L.p[3].w > 0.5);

@@ -594,6 +594,9 @@ impl Director {
             _ => return,
         };
         l.scene = next;
+        if let Scene::Fly(f) = &mut l.scene {
+            f.light(self.time);
+        }
     }
     /// Passe de la 2D à la 3D ou l'inverse ; on y reste jusqu'à la prochaine demande.
     pub fn set_mode(&mut self, solid: bool) {
@@ -677,7 +680,10 @@ impl Director {
         self.hand = hand;
         for (l, hand) in self.layers.iter_mut().zip(&hands) {
             let Some(l) = l else { continue };
-            l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
+            // En vol libre, une palette qui avance ferait glisser les couleurs sur la matière.
+            if self.evolve || !matches!(l.scene, Scene::Fly(_)) {
+                l.color = (l.color + dt * (0.012 + 0.03 * drive)).fract();
+            }
             match &mut l.scene {
                 Scene::Flight(s) => {
                     // Près de la fin, on freine : la suivante arrive en fondu.
