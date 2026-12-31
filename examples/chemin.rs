@@ -1,6 +1,10 @@
 //! Même point de vue rejoint par deux chemins : ce qui diffère glisse sur la matière quand
 //! on se déplace. chemin <fractale> <trajet> <dossier>
-use psywave::{analysis::Features, render::{Gpu, Renderer}, scene::{Director, Kind}};
+use psywave::{
+    analysis::Features,
+    render::{Gpu, Renderer},
+    scene::{Director, Kind},
+};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (w, h) = (960u32, 540u32);
@@ -9,10 +13,16 @@ fn main() {
     std::fs::create_dir_all(&a[2]).unwrap();
     let gpu = Gpu::open(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None).unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let out = gpu.device.create_texture(&wgpu::TextureDescriptor { label: None,
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-        dimension: wgpu::TextureDimension::D2, format, view_formats: &[],
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC });
+    let out = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        view_formats: &[],
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    });
     let view = out.create_view(&Default::default());
     let mut r = Renderer::new(&gpu, format, [w, h]);
     (r.adapt.scale, r.adapt.enabled) = (1.0, false);
@@ -27,10 +37,16 @@ fn main() {
             r.render(&v, dt, &view, |_| {});
             let _ = gpu.device.poll(wgpu::PollType::wait_indefinitely());
         }
-        if name.is_empty() { return vec![]; }
+        if name.is_empty() {
+            return vec![];
+        }
         let mut px = r.read_texture(&out);
         px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-        let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(format!("{}/{name}.png", a[2])).unwrap()), w, h);
+        let mut e = png::Encoder::new(
+            std::io::BufWriter::new(std::fs::File::create(format!("{}/{name}.png", a[2])).unwrap()),
+            w,
+            h,
+        );
         e.set_color(png::ColorType::Rgba);
         e.write_header().unwrap().write_image_data(&px).unwrap();
         px
@@ -49,13 +65,22 @@ fn main() {
     d.hand.go = [0.0; 3];
     run(&mut d, 60, "");
     let end = d.fly().unwrap().clone();
-    if end.gone != start.gone { println!("{} : origine changée, autre trajet à prendre", a[0]); return; }
+    if end.gone != start.gone {
+        println!("{} : origine changée, autre trajet à prendre", a[0]);
+        return;
+    }
     let mut line = format!("{:9}", a[0]);
     for (k, name) in ["tout", "couleurs", "lumiere", "echelle"].into_iter().enumerate() {
         let mut f = start.clone();
-        if k == 0 || k == 1 { f.tone = end.tone; }
-        if k == 0 || k == 2 { f.sun = end.sun; }
-        if k == 0 || k == 3 { f.unit = end.unit; }
+        if k == 0 || k == 1 {
+            f.tone = end.tone;
+        }
+        if k == 0 || k == 2 {
+            f.sun = end.sun;
+        }
+        if k == 0 || k == 3 {
+            f.unit = end.unit;
+        }
         *d.fly().unwrap() = f;
         let px = run(&mut d, 60, name);
         let s = one.iter().zip(&px).map(|(a, b)| a.abs_diff(*b) as f32).sum::<f32>() / (w * h * 3) as f32;

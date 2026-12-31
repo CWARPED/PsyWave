@@ -5,7 +5,10 @@ mod gamepad;
 mod platform;
 mod ui;
 use psywave::analysis::{Analyzer, Features};
-use psywave::audio::{Input, Mic, system::{self, SystemAudio}};
+use psywave::audio::{
+    Input, Mic,
+    system::{self, SystemAudio},
+};
 use psywave::pad::Pad;
 use psywave::render::{Gpu, Renderer};
 use psywave::scene::{Director, Kind};
@@ -173,19 +176,14 @@ impl Mics {
 }
 
 fn wanted_input(s: &Settings, opt: &Options) -> Input {
-    if s.mic {
-        Input::Mic((!s.mic_id.is_empty()).then(|| s.mic_id.clone()))
-    } else {
-        Input::Output(opt.sink.clone())
-    }
+    if s.mic { Input::Mic((!s.mic_id.is_empty()).then(|| s.mic_id.clone())) } else { Input::Output(opt.sink.clone()) }
 }
 
 /// Démarre une écoute et son analyse, dans leur propre fil.
 fn listen(input: Input, before: &Features) -> (Option<SystemAudio>, Arc<Mutex<Heard>>) {
     let now = Instant::now();
     let mut analyzer = Analyzer::resume(before, input.is_mic());
-    let heard =
-        Arc::new(Mutex::new(Heard { features: analyzer.features(), onset_at: now, block_at: now }));
+    let heard = Arc::new(Mutex::new(Heard { features: analyzer.features(), onset_at: now, block_at: now }));
     let shared = heard.clone();
     let source = SystemAudio::start(
         input,
@@ -211,9 +209,7 @@ impl App {
     fn new(opt: Options) -> Self {
         let now = Instant::now();
         let seed = opt.seed.unwrap_or_else(|| {
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(1, |d| d.as_nanos() as u64)
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64)
         });
         let file = opt.metrics.as_ref().map(|p| {
             let mut f = std::fs::File::create(p).expect("fichier de mesures");
@@ -266,9 +262,7 @@ impl App {
             focused: true,
             pads: gamepad::Pads::new(),
             buttons: 0,
-            stats: Stats {
-                since: now, frames: 0, worst: 0.0, late: 0, lags: vec![], line: String::new(), file,
-            },
+            stats: Stats { since: now, frames: 0, worst: 0.0, late: 0, lags: vec![], line: String::new(), file },
             shots: 0,
             error: None,
         }
@@ -283,13 +277,11 @@ impl App {
         }
         let attr = platform::identify(attr);
         let window = Arc::new(el.create_window(attr).map_err(|e| format!("Fenêtre : {e}"))?);
-        let mut desc =
-            wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
+        let mut desc = wgpu::InstanceDescriptor::new_with_display_handle(Box::new(el.owned_display_handle()));
         desc.backends = wgpu::Backends::VULKAN;
         let instance = wgpu::Instance::new(desc);
-        let vulkan = |e: String| {
-            format!("Il faut une carte graphique compatible Vulkan. Mettez à jour son pilote.\n\n{e}")
-        };
+        let vulkan =
+            |e: String| format!("Il faut une carte graphique compatible Vulkan. Mettez à jour son pilote.\n\n{e}");
         let surface = instance.create_surface(window.clone()).map_err(|e| vulkan(e.to_string()))?;
         let gpu = Gpu::open(instance, Some(&surface)).map_err(vulkan)?;
         let caps = surface.get_capabilities(&gpu.adapter);
@@ -318,15 +310,24 @@ impl App {
         let ctx = egui::Context::default();
         ui::style(&ctx);
         let egui = egui_winit::State::new(
-            ctx, egui::ViewportId::ROOT, &window, Some(window.scale_factor() as f32), None, None,
+            ctx,
+            egui::ViewportId::ROOT,
+            &window,
+            Some(window.scale_factor() as f32),
+            None,
+            None,
         );
         let egui_draw = egui_wgpu::Renderer::new(&gpu.device, format, Default::default());
-        println!(
-            "PsyWave : {} | {}x{}",
-            gpu.adapter.get_info().name, config.width, config.height
-        );
+        println!("PsyWave : {} | {}x{}", gpu.adapter.get_info().name, config.width, config.height);
         let mut s = Screen {
-            window, surface, config, gpu, renderer, egui, egui_draw, refresh: 60.0,
+            window,
+            surface,
+            config,
+            gpu,
+            renderer,
+            egui,
+            egui_draw,
+            refresh: 60.0,
             limit: self.settings.fps_limit,
         };
         s.follow_monitor();
@@ -346,7 +347,8 @@ impl App {
         }
         if want {
             let w = &s.window;
-            let done = w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
+            let done =
+                w.set_cursor_grab(CursorGrabMode::Locked).or_else(|_| w.set_cursor_grab(CursorGrabMode::Confined));
             // Refusé (fenêtre pas encore active) : on réessaie à l'image suivante.
             if done.is_err() {
                 return;
@@ -362,7 +364,11 @@ impl App {
     fn gamepad(&mut self, el: &ActiveEventLoop) {
         let r = self.pads.read();
         if r.arrived {
-            self.note = ("Manette : manches  diriger     Y  contrôle manuel     A  plongée suivante     X  autre fractale".into(), Instant::now() + Duration::from_secs(5));
+            self.note = (
+                "Manette : manches  diriger     Y  contrôle manuel     A  plongée suivante     X  autre fractale"
+                    .into(),
+                Instant::now() + Duration::from_secs(5),
+            );
         }
         let pad = if self.focused { r.pad.tidy() } else { Pad::default() };
         self.director.pad = pad;
@@ -709,10 +715,7 @@ impl App {
                         view: &target,
                         depth_slice: None,
                         resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Store,
-                        },
+                        ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
                     })],
                     depth_stencil_attachment: None,
                     timestamp_writes: None,
@@ -770,13 +773,22 @@ impl App {
             let kind = self.director.kind().name();
             st.line = format!(
                 "{ips:.0} images/s · pire {:.0} ms · carte {:.1} ms · rendu {:.0} %\n{kind} · {} · {:.0} BPM",
-                st.worst, renderer.gpu_ms, renderer.adapt.scale * 100.0,
-                if features.presence > 0.5 { "musique" } else { "silence" }, features.bpm,
+                st.worst,
+                renderer.gpu_ms,
+                renderer.adapt.scale * 100.0,
+                if features.presence > 0.5 { "musique" } else { "silence" },
+                features.bpm,
             );
             if let Some(f) = &mut st.file {
                 let _ = writeln!(
-                    f, "{age:.0},{ips:.1},{:.1},{},{:.2},{:.3},{lag:.1},{:.1},{kind},{:.1},{:.2}",
-                    st.worst, st.late, renderer.gpu_ms, renderer.adapt.scale, platform::ram_mb(), features.bpm,
+                    f,
+                    "{age:.0},{ips:.1},{:.1},{},{:.2},{:.3},{lag:.1},{:.1},{kind},{:.1},{:.2}",
+                    st.worst,
+                    st.late,
+                    renderer.gpu_ms,
+                    renderer.adapt.scale,
+                    platform::ram_mb(),
+                    features.bpm,
                     features.volume,
                 );
             }
@@ -817,7 +829,9 @@ impl App {
                 };
                 format!("{keys}     V  quitter le contrôle manuel")
             } else {
-                format!("M  réglages     Espace  autre fractale     N / B  plongée suivante / précédente     Tab  2D / 3D     Échap  quitter\nFlèches ou souris  orienter     Molette  vitesse     V  contrôle manuel     {sound}")
+                format!(
+                    "M  réglages     Espace  autre fractale     N / B  plongée suivante / précédente     Tab  2D / 3D     Échap  quitter\nFlèches ou souris  orienter     Molette  vitesse     V  contrôle manuel     {sound}"
+                )
             };
             v.push((egui::Align2::CENTER_BOTTOM, text, a));
         }
@@ -850,27 +864,23 @@ fn overlay(ctx: &egui::Context, texts: &[(egui::Align2, String, f32)]) {
     for (i, (align, text, alpha)) in texts.iter().enumerate() {
         let y = if align.y() == egui::Align::Max { -28.0 } else { 24.0 };
         let x = if align.x() == egui::Align::Min { 24.0 } else { 0.0 };
-        egui::Area::new(egui::Id::unique(("texte", i)))
-            .anchor(*align, [x, y])
-            .interactable(false)
-            .show(ctx, |ui| {
-                ui.set_opacity(*alpha);
-                egui::Frame::new()
-                    .fill(egui::Color32::from_black_alpha(150))
-                    .corner_radius(10)
-                    .inner_margin(egui::Margin::symmetric(18, 10))
-                    .show(ui, |ui| {
-                        let mut job = egui::text::LayoutJob::simple(
-                            text.clone(),
-                            egui::FontId::proportional(16.0),
-                            egui::Color32::from_gray(235),
-                            f32::INFINITY,
-                        );
-                        job.halign =
-                            if x > 0.0 { egui::Align::Min } else { egui::Align::Center };
-                        ui.add(egui::Label::new(job).extend());
-                    });
-            });
+        egui::Area::new(egui::Id::unique(("texte", i))).anchor(*align, [x, y]).interactable(false).show(ctx, |ui| {
+            ui.set_opacity(*alpha);
+            egui::Frame::new()
+                .fill(egui::Color32::from_black_alpha(150))
+                .corner_radius(10)
+                .inner_margin(egui::Margin::symmetric(18, 10))
+                .show(ui, |ui| {
+                    let mut job = egui::text::LayoutJob::simple(
+                        text.clone(),
+                        egui::FontId::proportional(16.0),
+                        egui::Color32::from_gray(235),
+                        f32::INFINITY,
+                    );
+                    job.halign = if x > 0.0 { egui::Align::Min } else { egui::Align::Center };
+                    ui.add(egui::Label::new(job).extend());
+                });
+        });
     }
 }
 

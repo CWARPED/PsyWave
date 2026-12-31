@@ -50,17 +50,11 @@ pub struct Gpu {
 }
 impl Gpu {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn open(
-        instance: wgpu::Instance,
-        surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, String> {
+    pub fn open(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
         pollster::block_on(Self::request(instance, surface))
     }
 
-    pub async fn request(
-        instance: wgpu::Instance,
-        surface: Option<&wgpu::Surface<'_>>,
-    ) -> Result<Self, String> {
+    pub async fn request(instance: wgpu::Instance, surface: Option<&wgpu::Surface<'_>>) -> Result<Self, String> {
         let adapter = instance
             .request_adapter(&wgpu::RequestAdapterOptions {
                 power_preference: wgpu::PowerPreference::HighPerformance,
@@ -153,9 +147,7 @@ impl Default for Quality {
 impl Quality {
     /// Une image plus lumineuse ou contrastée rend les variations plus fortes : on les réduit d'autant.
     fn calm(&self) -> f32 {
-        1.0 / (self.contrast.max(1.0)
-            * self.brightness.max(1.0).powi(2)
-            * (1.0 + 0.3 * (self.glow - 1.0).max(0.0)))
+        1.0 / (self.contrast.max(1.0) * self.brightness.max(1.0).powi(2) * (1.0 + 0.3 * (self.glow - 1.0).max(0.0)))
     }
 }
 
@@ -250,10 +242,7 @@ impl Renderer {
             count: None,
         };
         let layout = |label, entries: &[wgpu::BindGroupLayoutEntry]| {
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some(label),
-                entries,
-            })
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor { label: Some(label), entries })
         };
         let buffers = has_buffers(&device);
         let trajectory = if buffers {
@@ -276,10 +265,8 @@ impl Renderer {
 
         let common = include_str!("common.wgsl");
         let module = |label, src: String| {
-            let desc = wgpu::ShaderModuleDescriptor {
-                label: Some(label),
-                source: wgpu::ShaderSource::Wgsl(src.into()),
-            };
+            let desc =
+                wgpu::ShaderModuleDescriptor { label: Some(label), source: wgpu::ShaderSource::Wgsl(src.into()) };
             // SAFETY : ces programmes sont les nôtres ; toutes leurs boucles ont une fin et
             // leurs indices restent dans les tableaux. Sans ces contrôles, 1 à 5 % de gagné.
             unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) }
@@ -312,19 +299,22 @@ impl Renderer {
                 cache: None,
             })
         };
-        let scene = |label, src: &str| {
-            pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR)
-        };
+        let scene =
+            |label, src: &str| pipeline(label, &scene_layout, &module(label, format!("{common}{src}")), "fs", HDR);
         let before = std::cell::RefCell::new(vec![]);
         let solid = |label, de: &str| {
             let sheet = label == "grottes";
-            let m = module(label, format!("{common}const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\nvar<private> share: f32 = 1.0;\nvar<private> cut: f32 = 1e9;\n{de}{}", include_str!("march.wgsl")));
+            let m = module(
+                label,
+                format!(
+                    "{common}const SHEET: bool = {sheet};\nvar<private> trap: vec4f;\nvar<private> weight: f32;\nvar<private> painting: bool = false;\nvar<private> fine: f32 = 1e30;\nvar<private> share: f32 = 1.0;\nvar<private> cut: f32 = 1e9;\n{de}{}",
+                    include_str!("march.wgsl")
+                ),
+            );
             before.borrow_mut().push(["ahead", "trace", "dim"].map(|e| pipeline(label, &scene_layout, &m, e, HDR)));
             pipeline(label, &scene_layout, &m, "fs", HDR)
         };
-        let fold = |n: i32| {
-            solid("repliée", &format!("const FOLD: i32 = {n};\n{}", include_str!("kifs.wgsl")))
-        };
+        let fold = |n: i32| solid("repliée", &format!("const FOLD: i32 = {n};\n{}", include_str!("kifs.wgsl")));
         let inversion = |bubbles: bool| {
             let src = include_str!("inversion.wgsl");
             solid(if bubbles { "bulles" } else { "grottes" }, &format!("const BUBBLES: bool = {bubbles};\n{src}"))
@@ -370,13 +360,14 @@ impl Renderer {
         } else {
             vec![]
         };
-        let targets = Targets::new(
-            &device, size, &scene_layout, &resolve_layout, &post_layout, &post, &sampler,
-        );
+        let targets = Targets::new(&device, size, &scene_layout, &resolve_layout, &post_layout, &post, &sampler);
         Self {
             // Même ordre que `program`.
             scenes: [
-                scene("formules", &format!("{}{}", if buffers { ORBIT_BUFFER } else { ORBIT_TEXTURE }, include_str!("flight.wgsl"))),
+                scene(
+                    "formules",
+                    &format!("{}{}", if buffers { ORBIT_BUFFER } else { ORBIT_TEXTURE }, include_str!("flight.wgsl")),
+                ),
                 solid("bulbe", include_str!("bulb.wgsl")),
                 solid("boîte", include_str!("box.wgsl")),
                 solid("julia", include_str!("julia.wgsl")),
@@ -420,8 +411,13 @@ impl Renderer {
         let size = [size[0].max(1), size[1].max(1)];
         if size != self.targets.size {
             self.targets = Targets::new(
-                &self.device, size, &self.scene_layout, &self.resolve_layout, &self.post_layout,
-                &self.post, &self.sampler,
+                &self.device,
+                size,
+                &self.scene_layout,
+                &self.resolve_layout,
+                &self.post_layout,
+                &self.post,
+                &self.sampler,
             );
             self.meter_valid = false;
         }
@@ -467,12 +463,7 @@ impl Renderer {
                     view.layers[1].is_some() as u8 as f32,
                     view.soft as u8 as f32,
                 ],
-                fx: [
-                    view.music[3] * self.quality.calm(),
-                    view.ring[0],
-                    view.ring[1] * self.quality.calm(),
-                    view.time,
-                ],
+                fx: [view.music[3] * self.quality.calm(), view.ring[0], view.ring[1] * self.quality.calm(), view.time],
                 misc: [dt, !self.meter_valid as u8 as f32, self.quality.glow, self.quality.brightness],
                 look: [self.quality.contrast, self.quality.saturation, view.corners, 0.0],
             }),
@@ -532,9 +523,8 @@ impl Renderer {
         if let Some(t) = timer.filter(|_| started) {
             t.state.store(1, Ordering::Release);
             let s = t.state.clone();
-            t.read.map_async(wgpu::MapMode::Read, .., move |r| {
-                s.store(if r.is_ok() { 2 } else { 0 }, Ordering::Release)
-            });
+            t.read
+                .map_async(wgpu::MapMode::Read, .., move |r| s.store(if r.is_ok() { 2 } else { 0 }, Ordering::Release));
         }
         self.frame += 1;
     }
@@ -576,11 +566,7 @@ impl Renderer {
             tex.as_image_copy(),
             wgpu::TexelCopyBufferInfo {
                 buffer: &buf,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(row),
-                    rows_per_image: None,
-                },
+                layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None },
             },
             tex.size(),
         );
@@ -605,10 +591,7 @@ fn begin<'a>(
             view,
             depth_slice: None,
             resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                store: wgpu::StoreOp::Store,
-            },
+            ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
         })],
         depth_stencil_attachment: None,
         timestamp_writes,
@@ -648,8 +631,7 @@ impl Slot {
             && self.plan != p.id
         {
             self.plan = p.id;
-            let mut o: Vec<[f32; 2]> =
-                p.orbit.iter().take(ORBIT_MAX).map(|z| [z[0] as f32, z[1] as f32]).collect();
+            let mut o: Vec<[f32; 2]> = p.orbit.iter().take(ORBIT_MAX).map(|z| [z[0] as f32, z[1] as f32]).collect();
             match &self.orbit {
                 Orbit::Buffer(b) => queue.write_buffer(b, 0, bytemuck::cast_slice(&o)),
                 Orbit::Texture(t) => {
@@ -710,8 +692,7 @@ impl Targets {
                     sample_count: 1,
                     dimension: wgpu::TextureDimension::D2,
                     format: HDR,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
                 })
                 .create_view(&Default::default())
@@ -722,11 +703,7 @@ impl Targets {
                 .enumerate()
                 .map(|(i, r)| wgpu::BindGroupEntry { binding: i as u32, resource: r.clone() })
                 .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout,
-                entries: &entries,
-            })
+            device.create_bind_group(&wgpu::BindGroupDescriptor { label: None, layout, entries: &entries })
         };
         use wgpu::BindingResource::{Sampler, TextureView as Tex};
         let slots = [0, 1].map(|_| {

@@ -80,11 +80,8 @@ pub fn style(ctx: &egui::Context) {
 /// Bouton discret, visible seulement quand la souris bouge.
 pub fn opener(ctx: &egui::Context, alpha: f32, update: &State) -> bool {
     let news = matches!(update, State::Available(_) | State::Ready(_));
-    let (text, fill) = if news {
-        ("Mise à jour disponible", ACCENT)
-    } else {
-        ("Réglages", Color32::from_black_alpha(170))
-    };
+    let (text, fill) =
+        if news { ("Mise à jour disponible", ACCENT) } else { ("Réglages", Color32::from_black_alpha(170)) };
     egui::Area::new(egui::Id::unique("ouvrir"))
         .anchor(Align2::RIGHT_TOP, [-24.0, 24.0])
         .show(ctx, |ui| {
@@ -111,9 +108,12 @@ pub fn panel(ctx: &egui::Context, s: &mut Settings, tab: &mut Tab, now: &Now) ->
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 3.0;
                     ui.spacing_mut().button_padding.x = 8.0;
-                    for (t, name) in
-                        [(Tab::Fractals, "Fractales"), (Tab::Colors, "Couleurs"), (Tab::Image, "Image"), (Tab::Sound, "Son")]
-                    {
+                    for (t, name) in [
+                        (Tab::Fractals, "Fractales"),
+                        (Tab::Colors, "Couleurs"),
+                        (Tab::Image, "Image"),
+                        (Tab::Sound, "Son"),
+                    ] {
                         ui.selectable_value(tab, t, RichText::new(name).size(16.0));
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -183,7 +183,14 @@ fn row(ui: &mut Ui, name: &str, add: impl FnOnce(&mut Ui)) {
         add(ui);
     });
 }
-fn slide(ui: &mut Ui, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f64, show: impl Fn(f32) -> String) {
+fn slide(
+    ui: &mut Ui,
+    name: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    step: f64,
+    show: impl Fn(f32) -> String,
+) {
     row(ui, name, |ui| {
         ui.add(egui::Slider::new(v, range).step_by(step).show_value(false));
         ui.label(show(*v));
@@ -227,7 +234,11 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
                         let last = on && s.cycle.count(s.solid) == 1;
                         ui.add_enabled_ui(!last, |ui| ui.checkbox(&mut on, ""));
                         s.cycle.enabled[k as usize] = on;
-                        let name = k.name().trim_end_matches(" infini").trim_end_matches(" infinie").trim_end_matches(" infinies");
+                        let name = k
+                            .name()
+                            .trim_end_matches(" infini")
+                            .trim_end_matches(" infinie")
+                            .trim_end_matches(" infinies");
                         if ui.selectable_label(k == now.kind, name).clicked() {
                             asked.show = Some(k);
                         }
@@ -252,7 +263,9 @@ fn fractals(ui: &mut Ui, s: &mut Settings, now: &Now, asked: &mut Asked) {
     ui.checkbox(&mut s.cycle.auto, "Changer automatiquement");
     ui.add_enabled_ui(s.cycle.auto, |ui| {
         row(ui, "Toutes les", |ui| {
-            ui.add(egui::Slider::new(&mut s.cycle.period, 10.0..=600.0).logarithmic(true).step_by(5.0).show_value(false));
+            ui.add(
+                egui::Slider::new(&mut s.cycle.period, 10.0..=600.0).logarithmic(true).step_by(5.0).show_value(false),
+            );
             ui.label(time(s.cycle.period));
         });
         ui.checkbox(&mut s.cycle.surges, "Plus tôt sur un passage fort");
@@ -280,7 +293,13 @@ fn colors(ui: &mut Ui, s: &mut Settings, now: &Now) {
             paint.rect_filled(r, 0.0, Color32::from_rgb(c[0], c[1], c[2]));
         }
         let on = i == now.palette;
-        let line = if on { 3.0 } else if hit.hovered() { 1.5 } else { 0.0 };
+        let line = if on {
+            3.0
+        } else if hit.hovered() {
+            1.5
+        } else {
+            0.0
+        };
         paint.rect_stroke(rect, 4.0, egui::Stroke::new(line, Color32::WHITE), egui::StrokeKind::Inside);
         let at = rect.left_center() + vec2(12.0, 0.0);
         let font = egui::FontId::proportional(16.0);

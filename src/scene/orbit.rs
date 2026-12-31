@@ -231,7 +231,10 @@ impl Orbiter {
         let s = 0.5 + 0.5 * (self.path * 0.11).sin();
         let alt = (0.17 + 0.55 * s * s * s + self.drift[1]).max(0.12);
         let ahead = self.az + 0.62;
-        let look = mul(dir(ahead, self.elevation(ahead) * 0.8), if self.shape == Shape::Julia { 0.15 } else { 0.80 - 0.6 * (alt - 0.17).min(1.0) });
+        let look = mul(
+            dir(ahead, self.elevation(ahead) * 0.8),
+            if self.shape == Shape::Julia { 0.15 } else { 0.80 - 0.6 * (alt - 0.17).min(1.0) },
+        );
         (look, top + alt)
     }
 

@@ -254,4 +254,3 @@ impl Dive {
         self.laps += 1;
     }
 }
-

@@ -3,10 +3,10 @@ use psywave::analysis::Features;
 use psywave::scene::folds::{Fold, Trip};
 use psywave::scene::free::Hand;
 use psywave::scene::infinite::Dive;
-use psywave::scene::trips::TRIPS;
 use psywave::scene::orbit::{self, Orbiter, Pilot, Shape};
+use psywave::scene::trips::TRIPS;
+use psywave::scene::{Director, Kind, Rng, STEER_TIME, Spring, flight};
 use psywave::settings::MAX_SPEED;
-use psywave::scene::{STEER_TIME, Director, Kind, Rng, Spring, flight};
 
 #[test]
 fn chaque_formule_trouve_des_destinations() {
@@ -60,28 +60,30 @@ fn angle(a: orbit::V3, b: orbit::V3) -> f32 {
 fn survol_jamais_dans_la_matiere_ni_saccade() {
     for shape in [Shape::Bulb, Shape::Box, Shape::Julia] {
         for piloted in [false, true] {
-        let (mut low, mut turn, mut jolt) = (f32::MAX, 0.0f32, 0.0f32);
-        for s in 0..4 {
-            let mut hand = Shaky::new(piloted, s + 1);
-            let mut b = Orbiter::new(shape, s as f32 / 4.0);
-            let mut prev = b.cam;
-            let mut last: Option<orbit::V3> = None;
-            rough(10, |i, drive, deform| {
-                b.update(1.0 / 60.0, drive, deform, &hand.step(i));
-                low = low.min(shape.distance(b.cam.pos, b.power, b.twist, 9));
-                turn = turn.max(angle(prev.fwd, b.cam.fwd));
-                let v = orbit::mul(orbit::add(b.cam.pos, orbit::mul(prev.pos, -1.0)), 60.0);
-                if let Some(p) = last {
-                    let a = orbit::add(v, orbit::mul(p, -1.0));
-                    jolt = jolt.max(orbit::dot(a, a).sqrt());
-                }
-                last = Some(v);
-                prev = b.cam;
-            });
-        }
-        println!("{shape:?} piloté {piloted} : distance mini {low:.3} ; rotation max {turn:.0}°/s ; à-coup max {jolt:.3}");
-        assert!(low > 0.034);
-        assert!(if piloted { turn < 95.0 && jolt < 0.9 } else { turn < 60.0 && jolt < 0.25 });
+            let (mut low, mut turn, mut jolt) = (f32::MAX, 0.0f32, 0.0f32);
+            for s in 0..4 {
+                let mut hand = Shaky::new(piloted, s + 1);
+                let mut b = Orbiter::new(shape, s as f32 / 4.0);
+                let mut prev = b.cam;
+                let mut last: Option<orbit::V3> = None;
+                rough(10, |i, drive, deform| {
+                    b.update(1.0 / 60.0, drive, deform, &hand.step(i));
+                    low = low.min(shape.distance(b.cam.pos, b.power, b.twist, 9));
+                    turn = turn.max(angle(prev.fwd, b.cam.fwd));
+                    let v = orbit::mul(orbit::add(b.cam.pos, orbit::mul(prev.pos, -1.0)), 60.0);
+                    if let Some(p) = last {
+                        let a = orbit::add(v, orbit::mul(p, -1.0));
+                        jolt = jolt.max(orbit::dot(a, a).sqrt());
+                    }
+                    last = Some(v);
+                    prev = b.cam;
+                });
+            }
+            println!(
+                "{shape:?} piloté {piloted} : distance mini {low:.3} ; rotation max {turn:.0}°/s ; à-coup max {jolt:.3}"
+            );
+            assert!(low > 0.034);
+            assert!(if piloted { turn < 95.0 && jolt < 0.9 } else { turn < 60.0 && jolt < 0.25 });
         }
     }
 }
@@ -133,7 +135,12 @@ fn check(n: usize, trip: Trip) -> Option<String> {
     let cover = cover / views as f32;
     let jump = count.map(|c| 100.0 * c[1] as f32 / c[0].max(1) as f32);
     let fill = if trip.fold == Fold::Tree { 0.3 } else { 0.6 };
-    let ok = low > 0.05 && turn[0] < 70.0 && turn[1] < 95.0 && laps as usize >= 2 * minutes && cover > fill && jump[1] < jump[0] + 2.0;
+    let ok = low > 0.05
+        && turn[0] < 70.0
+        && turn[1] < 95.0
+        && laps as usize >= 2 * minutes
+        && cover > fill
+        && jump[1] < jump[0] + 2.0;
     (!ok).then(|| {
         format!(
             "REFUS {n} {:?} : dégagement {low:.2}, rotation {turn:.0?}°/s, {laps} échanges, remplie {:.0} %, sauts {:.1} % contre {:.1} %",
@@ -206,8 +213,23 @@ fn seuls_kick_et_basse_agissent() {
         (peak, last.unwrap())
     };
     let calm = run(&|_| Features::default());
-    let hats = run(&|i| Features { treble: 1.0, mid: 1.0, volume: 1.0, accent: 1.0, onsets: i / 8, onset_strength: 1.0, ..Default::default() });
-    let kick = run(&|i| Features { bass: 0.8, kick: (i % 30 < 6) as u8 as f32, kicks: i / 30, kick_strength: 1.0, presence: 1.0, ..Default::default() });
+    let hats = run(&|i| Features {
+        treble: 1.0,
+        mid: 1.0,
+        volume: 1.0,
+        accent: 1.0,
+        onsets: i / 8,
+        onset_strength: 1.0,
+        ..Default::default()
+    });
+    let kick = run(&|i| Features {
+        bass: 0.8,
+        kick: (i % 30 < 6) as u8 as f32,
+        kicks: i / 30,
+        kick_strength: 1.0,
+        presence: 1.0,
+        ..Default::default()
+    });
     println!("réaction maximale : aigus {:.2}, kick {:.2}", hats.0, kick.0);
     assert_eq!(hats, calm);
     assert!(kick.0 > 0.6);
@@ -222,9 +244,12 @@ fn le_defilement_des_couleurs_obeit_a_son_reglage() {
         d.set_manual(manual);
         let mut moved = |drift: bool| {
             d.drift = drift;
-            let mut at = || d.update(1.0 / 60.0, &Features::default()).layers.iter().flatten().next().unwrap().color_offset;
+            let mut at =
+                || d.update(1.0 / 60.0, &Features::default()).layers.iter().flatten().next().unwrap().color_offset;
             let from = at();
-            (0..600).for_each(|_| { at(); });
+            (0..600).for_each(|_| {
+                at();
+            });
             (at() - from).rem_euclid(1.0)
         };
         assert_eq!(moved(false), 0.0);
@@ -392,56 +417,62 @@ fn les_plongees_ne_se_repetent_pas_et_se_rejouent() {
 /// Vol libre brutal dans chaque volume : jamais dans la matière, jamais bloqué, ni valeur folle.
 #[test]
 fn vol_libre_hors_de_la_matiere() {
-    let jobs: Vec<_> = Kind::ALL.into_iter().filter(|k| k.solid()).map(|kind| std::thread::spawn(move || {
-        let mut line = String::new();
-        for seed in 1..4 {
-            let mut d = Director::starting(seed, kind);
-            let f = Features::default();
-            d.update(1.0 / 60.0, &f);
-            d.set_manual(true);
-            d.hand.speed = 2.5;
-            let mut rng = Rng::new(seed);
-            let (mut low, mut deep) = (f32::MAX, f64::MAX);
-            for i in 0..60 * 120 {
-                if i % 45 == 0 {
-                    let mut r = || rng.below(3) as f32 - 1.0;
-                    d.hand.go = [r(), r(), if r() < 0.0 { -1.0 } else { 1.0 }];
-                    (d.hand.turn, d.hand.roll) = ([r(), r()], r());
-                }
-                d.hand.drag = [0.02 * (rng.unit() - 0.5), 0.0];
-                let v = d.update(1.0 / 60.0, &f);
-                let p = &v.layers.iter().flatten().next().unwrap().params;
-                assert!(p.iter().flatten().all(|v| v.is_finite()), "{kind:?}");
-                let c = d.clearance().unwrap();
-                low = low.min(c / d.radius().unwrap() as f32);
-                deep = deep.min(d.radius().unwrap());
-                assert!(c > 0.0, "{kind:?} : dans la matière");
-            }
-            // Jamais coincé : une des six directions mène toujours ailleurs.
-            let room = f64::from(d.clearance().unwrap());
-            let mut best = 0.0f64;
-            for k in 0..6 {
-                let from = d.eye().unwrap().0;
-                d.hand = Hand { speed: 2.5, ..Default::default() };
-                d.hand.go[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
-                for _ in 0..90 {
+    let jobs: Vec<_> = Kind::ALL
+        .into_iter()
+        .filter(|k| k.solid())
+        .map(|kind| {
+            std::thread::spawn(move || {
+                let mut line = String::new();
+                for seed in 1..4 {
+                    let mut d = Director::starting(seed, kind);
+                    let f = Features::default();
                     d.update(1.0 / 60.0, &f);
+                    d.set_manual(true);
+                    d.hand.speed = 2.5;
+                    let mut rng = Rng::new(seed);
+                    let (mut low, mut deep) = (f32::MAX, f64::MAX);
+                    for i in 0..60 * 120 {
+                        if i % 45 == 0 {
+                            let mut r = || rng.below(3) as f32 - 1.0;
+                            d.hand.go = [r(), r(), if r() < 0.0 { -1.0 } else { 1.0 }];
+                            (d.hand.turn, d.hand.roll) = ([r(), r()], r());
+                        }
+                        d.hand.drag = [0.02 * (rng.unit() - 0.5), 0.0];
+                        let v = d.update(1.0 / 60.0, &f);
+                        let p = &v.layers.iter().flatten().next().unwrap().params;
+                        assert!(p.iter().flatten().all(|v| v.is_finite()), "{kind:?}");
+                        let c = d.clearance().unwrap();
+                        low = low.min(c / d.radius().unwrap() as f32);
+                        deep = deep.min(d.radius().unwrap());
+                        assert!(c > 0.0, "{kind:?} : dans la matière");
+                    }
+                    // Jamais coincé : une des six directions mène toujours ailleurs.
+                    let room = f64::from(d.clearance().unwrap());
+                    let mut best = 0.0f64;
+                    for k in 0..6 {
+                        let from = d.eye().unwrap().0;
+                        d.hand = Hand { speed: 2.5, ..Default::default() };
+                        d.hand.go[k / 2] = if k % 2 == 0 { 1.0 } else { -1.0 };
+                        for _ in 0..90 {
+                            d.update(1.0 / 60.0, &f);
+                        }
+                        let to = d.eye().unwrap().0;
+                        best = best.max((0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt() / room);
+                    }
+                    assert!(best > 0.5, "{kind:?} : coincé ({best:.2})");
+                    // Et l'on retrouve toujours la forme.
+                    d.hand = Hand { face: true, ..Default::default() };
+                    for _ in 0..240 {
+                        d.update(1.0 / 60.0, &f);
+                    }
+                    assert!(!d.eye().unwrap().1, "{kind:?} : forme hors de vue");
+                    line += &format!(" | dégagement mini {low:.3}, échelle mini {deep:.1e}");
+                    assert!(d.remaining().is_none());
                 }
-                let to = d.eye().unwrap().0;
-                best = best.max((0..3).map(|i| (to[i] - from[i]).powi(2)).sum::<f64>().sqrt() / room);
-            }
-            assert!(best > 0.5, "{kind:?} : coincé ({best:.2})");
-            // Et l'on retrouve toujours la forme.
-            d.hand = Hand { face: true, ..Default::default() };
-            for _ in 0..240 {
-                d.update(1.0 / 60.0, &f);
-            }
-            assert!(!d.eye().unwrap().1, "{kind:?} : forme hors de vue");
-            line += &format!(" | dégagement mini {low:.3}, échelle mini {deep:.1e}");
-            assert!(d.remaining().is_none());
-        }
-        println!("{kind:?}{line}");
-    })).collect();
+                println!("{kind:?}{line}");
+            })
+        })
+        .collect();
     jobs.into_iter().for_each(|j| j.join().unwrap());
 }
 

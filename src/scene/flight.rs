@@ -63,7 +63,9 @@ pub(super) struct Sample {
 }
 
 /// Réel simple ou double précision, pour n'écrire la formule qu'une fois.
-trait Real: Copy + From<f64> + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> + std::ops::Mul<Output = Self> {
+trait Real:
+    Copy + From<f64> + std::ops::Add<Output = Self> + std::ops::Sub<Output = Self> + std::ops::Mul<Output = Self>
+{
     fn hi(self) -> f64;
 }
 impl Real for f64 {
@@ -232,9 +234,8 @@ pub(super) fn descend(rng: &mut Rng, which: usize) -> Option<(Formula, [Dd; 2])>
                 // Riche alentour, près du bord, mais pas au bord d'une grande zone noire.
                 // Les zones lentes à s'échapper sont les plus ouvragées (spirales).
                 let near = -(s.dist / r).max(1e-4).ln() * 0.12;
-                let score = var.min(2.0) + near - 0.5 * inside as f64
-                    + 0.9 * (s.mu + 5.0).ln()
-                    + rng.unit() as f64 * 0.6;
+                let score =
+                    var.min(2.0) + near - 0.5 * inside as f64 + 0.9 * (s.mu + 5.0).ln() + rng.unit() as f64 * 0.6;
                 best.push((score, i, j));
             }
         }
@@ -259,21 +260,21 @@ pub(super) fn measure(f: Formula, c: [Dd; 2], r: f64) -> Level {
 
 impl Level {
     pub(super) fn of(g: &[Option<Sample>], r: f64) -> Level {
-    let px = r / 540.0; // référence : image de 1080 lignes
-    let mut mu: Vec<f32> = g.iter().flatten().map(|s| s.mu as f32).collect();
-    let n = g.len() as f32;
-    let inside = 1.0 - mu.len() as f32 / n;
-    let busy = g.iter().flatten().filter(|s| s.dist < 0.6 * px).count() as f32 / n;
-    let flat = g.iter().flatten().filter(|s| s.dist > 0.22 * r).count() as f32 / n;
-    if mu.is_empty() {
-        return Level { inside, ..Default::default() };
-    }
-    mu.sort_by(f32::total_cmp);
-    let q = |p: f32| mu[((mu.len() - 1) as f32 * p) as usize];
-    let (lo, hi) = (q(0.02), q(0.88));
-    let max_iter = (q(0.995) * 1.25 + 60.0).min(DEEP_CAP as f32);
-    let mean = (mu.iter().sum::<f32>() + inside * n * max_iter) / n - lo;
-    Level { lo, hi, max_iter, inside, busy, flat, mean }
+        let px = r / 540.0; // référence : image de 1080 lignes
+        let mut mu: Vec<f32> = g.iter().flatten().map(|s| s.mu as f32).collect();
+        let n = g.len() as f32;
+        let inside = 1.0 - mu.len() as f32 / n;
+        let busy = g.iter().flatten().filter(|s| s.dist < 0.6 * px).count() as f32 / n;
+        let flat = g.iter().flatten().filter(|s| s.dist > 0.22 * r).count() as f32 / n;
+        if mu.is_empty() {
+            return Level { inside, ..Default::default() };
+        }
+        mu.sort_by(f32::total_cmp);
+        let q = |p: f32| mu[((mu.len() - 1) as f32 * p) as usize];
+        let (lo, hi) = (q(0.02), q(0.88));
+        let max_iter = (q(0.995) * 1.25 + 60.0).min(DEEP_CAP as f32);
+        let mean = (mu.iter().sum::<f32>() + inside * n * max_iter) / n - lo;
+        Level { lo, hi, max_iter, inside, busy, flat, mean }
     }
 
     /// Pourquoi cette vue ne doit pas être montrée, s'il y a une raison.
@@ -370,7 +371,17 @@ pub fn search(rng: &mut Rng, id: u64, which: usize) -> Option<Plan> {
             }
         }
         let (orbit, rebase) = orbit(f, c);
-        Some(Plan { id, formula: f, start_radius, levels, orbit, rebase, center: [c[0].0, c[1].0], center_low: [c[0].1, c[1].1], tiny: vec![] })
+        Some(Plan {
+            id,
+            formula: f,
+            start_radius,
+            levels,
+            orbit,
+            rebase,
+            center: [c[0].0, c[1].0],
+            center_low: [c[0].1, c[1].1],
+            tiny: vec![],
+        })
     })
 }
 
@@ -384,8 +395,17 @@ impl Plan {
             Formula::Tricorn => (3.0, [0.0; 2]),
         };
         let mut v = vec![
-            self.id as f64, kind, c[0], c[1], self.start_radius, self.rebase as f64,
-            self.center[0], self.center[1], self.center_low[0], self.center_low[1], self.levels.len() as f64,
+            self.id as f64,
+            kind,
+            c[0],
+            c[1],
+            self.start_radius,
+            self.rebase as f64,
+            self.center[0],
+            self.center[1],
+            self.center_low[0],
+            self.center_low[1],
+            self.levels.len() as f64,
         ];
         for l in &self.levels {
             v.extend([l.lo, l.hi, l.max_iter, l.inside, l.busy, l.flat, l.mean].map(f64::from));
@@ -421,7 +441,6 @@ impl Plan {
         })
     }
 }
-
 
 /// Début du calcul fait une fois pour toute l'image : écart ≈ a·d + b·d² + c·d³,
 /// où d est la position dans la vue (1 = rayon). Évite des centaines d'itérations par pixel.
@@ -547,7 +566,16 @@ impl Plan {
 
     /// Paramètres du rendu communs aux voyages et à la carte libre. Les écarts partent avec
     /// leur exposant : le 32 bits ne descend pas sous 1e-38.
-    pub(super) fn lay(&self, p: &mut [[f32; 4]], radius: f64, reach: f64, level: &Level, turn: f32, warp: f32, phase: f32) {
+    pub(super) fn lay(
+        &self,
+        p: &mut [[f32; 4]],
+        radius: f64,
+        reach: f64,
+        level: &Level,
+        turn: f32,
+        warp: f32,
+        phase: f32,
+    ) {
         let s = self.skip(radius, reach);
         let size = s.a.iter().chain(&s.b).fold(0.0f64, |m, v| m.max(v.abs()));
         let exp = if size > 0.0 { size.log2() } else { radius.log2() }.floor();
@@ -613,6 +641,16 @@ impl Tracing {
         let mut orbit = self.orbit;
         orbit.extend(self.tail);
         let center = [self.at[0].get(), self.at[1].get()];
-        Plan { id, formula: self.formula, start_radius: 1.0, levels: vec![], orbit, rebase, center, center_low: [0.0; 2], tiny }
+        Plan {
+            id,
+            formula: self.formula,
+            start_radius: 1.0,
+            levels: vec![],
+            orbit,
+            rebase,
+            center,
+            center_low: [0.0; 2],
+            tiny,
+        }
     }
 }

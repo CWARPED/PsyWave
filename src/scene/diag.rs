@@ -12,8 +12,13 @@ fn diag() {
             let mean = |f: fn(&Level) -> f32| p.levels.iter().map(f).sum::<f32>() / p.levels.len() as f32;
             println!(
                 "{:?} {:?} départ {:.4} riche {:.0} calcul {:.0} noir {:.2} aplat {:.2}",
-                p.formula, p.center, p.start_radius, mean(|l| l.hi - l.lo), mean(|l| l.mean),
-                mean(|l| l.inside), mean(|l| l.flat)
+                p.formula,
+                p.center,
+                p.start_radius,
+                mean(|l| l.hi - l.lo),
+                mean(|l| l.mean),
+                mean(|l| l.inside),
+                mean(|l| l.flat)
             );
         }
     }
@@ -175,7 +180,8 @@ fn trips() {
         let (cover, deep) = (cover / n as f32, deep / n as f32);
         // Bulles : on veut beaucoup de petites billes, donc un relief très découpé.
         let bumps = if fold == Fold::Bubbles { d.ruggedness() } else { 0.0 };
-        let score = 3.0 * bumps + 1.6 * deep - 2.0 * (fill + 0.32 - cover).max(0.0) - (fill - least).max(0.0) + low.min(0.25);
+        let score =
+            3.0 * bumps + 1.6 * deep - 2.0 * (fill + 0.32 - cover).max(0.0) - (fill - least).max(0.0) + low.min(0.25);
         Ok(([score, cover, least, low], trip))
     }
 }

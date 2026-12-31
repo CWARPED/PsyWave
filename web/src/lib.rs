@@ -83,9 +83,8 @@ impl App {
             .iter()
             .find(|f| matches!(f, Bgra8Unorm | Rgba8Unorm))
             .ok_or(JsError::new("Aucun format d'affichage"))?;
-        let mut config = surface
-            .get_default_config(&gpu.adapter, size[0], size[1])
-            .ok_or(JsError::new("Affichage incompatible"))?;
+        let mut config =
+            surface.get_default_config(&gpu.adapter, size[0], size[1]).ok_or(JsError::new("Affichage incompatible"))?;
         config.format = format;
         surface.configure(&gpu.device, &config);
         let renderer = Renderer::new(&gpu, format, size);
@@ -94,7 +93,11 @@ impl App {
         let mut director = Director::with_plans(seed as u64, first, plans);
         director.show(first);
         Ok(App {
-            surface, config, gpu, renderer, director,
+            surface,
+            config,
+            gpu,
+            renderer,
+            director,
             analyzer: Analyzer::new(),
             settings: Settings::default(),
             ready,
@@ -144,10 +147,7 @@ impl App {
     /// Formule 2D dont il faut chercher une destination, ou -1.
     pub fn wants(&self) -> i32 {
         let lead = self.director.kind() as usize;
-        (0..FORMULAS)
-            .map(|k| (k + lead) % FORMULAS)
-            .find(|k| self.stock[*k].is_none())
-            .map_or(-1, |k| k as i32)
+        (0..FORMULAS).map(|k| (k + lead) % FORMULAS).find(|k| self.stock[*k].is_none()).map_or(-1, |k| k as i32)
     }
     pub fn plan(&mut self, which: usize, data: &[f64]) {
         self.stock[which] = Plan::unpack(data);
@@ -203,9 +203,14 @@ impl App {
         }
         self.line = format!(
             "{fps:.0} images/s · pire {:.0} ms · carte {:.1} ms · rendu {:.0} % de {}x{} · {} · {} · {:.0} BPM",
-            self.worst, r.gpu_ms, r.adapt.scale * 100.0, self.config.width, self.config.height,
+            self.worst,
+            r.gpu_ms,
+            r.adapt.scale * 100.0,
+            self.config.width,
+            self.config.height,
             self.director.kind().name(),
-            if f.presence > 0.5 { "musique" } else { "silence" }, f.bpm,
+            if f.presence > 0.5 { "musique" } else { "silence" },
+            f.bpm,
         );
         (self.since, self.frames, self.late, self.worst) = (self.now, 0, 0, 0.0);
     }

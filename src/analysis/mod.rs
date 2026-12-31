@@ -233,9 +233,7 @@ impl Analyzer {
 
     fn step(&mut self) {
         let (a, b) = self.ring.split_at(self.pos);
-        for (d, (s, w)) in
-            self.scratch.iter_mut().zip(b.iter().chain(a).zip(&self.window))
-        {
+        for (d, (s, w)) in self.scratch.iter_mut().zip(b.iter().chain(a).zip(&self.window)) {
             *d = s * w;
         }
         let recent = &self.scratch[FFT - 1024..];

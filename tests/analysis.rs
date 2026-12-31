@@ -3,9 +3,7 @@ use psywave::analysis::{Analyzer, Features, HOP_SECS};
 const SR: f32 = 48_000.0;
 
 fn tone(hz: f32, amp: f32, secs: f32) -> Vec<f32> {
-    (0..(SR * secs) as usize)
-        .map(|i| amp * (i as f32 / SR * hz * std::f32::consts::TAU).sin())
-        .collect()
+    (0..(SR * secs) as usize).map(|i| amp * (i as f32 / SR * hz * std::f32::consts::TAU).sin()).collect()
 }
 /// Coups de grosse caisse de synthèse (note grave qui s'éteint).
 fn kicks(bpm: f32, amp: f32, secs: f32) -> Vec<f32> {
@@ -128,11 +126,8 @@ fn passage_fort_detecte_une_fois() {
     let mut x = kicks(124.0, 0.1, 25.0);
     x.extend(kicks(124.0, 0.6, 15.0));
     let v = run(&x);
-    let at: Vec<f32> = v
-        .windows(2)
-        .filter(|w| w[0].surges != w[1].surges)
-        .map(|w| w[1].frame as f32 * HOP_SECS)
-        .collect();
+    let at: Vec<f32> =
+        v.windows(2).filter(|w| w[0].surges != w[1].surges).map(|w| w[1].frame as f32 * HOP_SECS).collect();
     println!("passages forts à {at:?}");
     assert_eq!(at.len(), 1);
     assert!((25.0..27.0).contains(&at[0]));
@@ -205,7 +200,9 @@ fn micro_ignore_la_piece_mais_entend_la_musique() {
         let found = at(39.9).kicks - at(20.0).kicks;
         println!(
             "pièce {amp} : actif {:.0} %, kicks fantômes {ghosts} ; musique : {found}/40 kicks, {:.1} BPM, présence après arrêt {:.2}",
-            on * 100.0, at(39.0).bpm, at(48.0).presence
+            on * 100.0,
+            at(39.0).bpm,
+            at(48.0).presence
         );
         assert!(on < 0.02 && ghosts <= 1);
         assert!((37..=42).contains(&found) && (at(39.0).bpm - 120.0).abs() < 1.5);

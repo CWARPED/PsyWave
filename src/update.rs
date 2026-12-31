@@ -70,8 +70,7 @@ impl Updater {
     pub fn new() -> Self {
         let exe = std::env::current_exe().and_then(|p| p.canonicalize()).ok();
         // La variable APPIMAGE peut venir d'une autre appli : on vérifie qu'on est dedans.
-        let inside = std::env::var_os("APPDIR")
-            .is_some_and(|d| exe.as_ref().is_some_and(|e| e.starts_with(d)));
+        let inside = std::env::var_os("APPDIR").is_some_and(|d| exe.as_ref().is_some_and(|e| e.starts_with(d)));
         let image = std::env::var_os("APPIMAGE").filter(|_| inside).map(PathBuf::from);
         let package = match (&image, cfg!(windows)) {
             (Some(_), _) => Package::AppImage,
@@ -86,12 +85,7 @@ impl Updater {
                 let _ = std::fs::remove_file(p.with_extension("ancien"));
             });
         }
-        Self {
-            state: Arc::new(Mutex::new(State::Idle)),
-            offer: Arc::default(),
-            package,
-            program,
-        }
+        Self { state: Arc::new(Mutex::new(State::Idle)), offer: Arc::default(), package, program }
     }
 
     pub fn state(&self) -> State {
@@ -135,9 +129,7 @@ impl Updater {
         std::thread::spawn(move || {
             let progress = |p| *state.lock().unwrap() = State::Downloading(p);
             let done = fetch(&offer, progress).map_err(|e| (e, true)).and_then(|b| {
-                unpack(package, b)
-                    .and_then(|new| replace(&program, &new, &offer.version))
-                    .map_err(|e| (e, false))
+                unpack(package, b).and_then(|new| replace(&program, &new, &offer.version)).map_err(|e| (e, false))
             });
             let next = match done {
                 Ok(()) => State::Ready(offer.version),
@@ -195,10 +187,7 @@ fn get(url: &str, secs: u64) -> Result<ureq::Body, String> {
 }
 fn base() -> String {
     // Essais : un faux serveur, sur cette machine seulement.
-    std::env::var("PSYWAVE_MAJ")
-        .ok()
-        .filter(|u| u.starts_with("http://127.0.0.1:"))
-        .unwrap_or_else(|| RELEASES.into())
+    std::env::var("PSYWAVE_MAJ").ok().filter(|u| u.starts_with("http://127.0.0.1:")).unwrap_or_else(|| RELEASES.into())
 }
 
 /// La liste des sommes de contrôle suffit : elle donne la version et l'empreinte.
@@ -220,11 +209,7 @@ fn find(sums: &str, package: Package) -> Option<Offer> {
             && file == package.file(version)
             && sha256.len() == 64
             && sha256.bytes().all(|b| b.is_ascii_hexdigit());
-        fine.then(|| Offer {
-            version: version.into(),
-            file: file.into(),
-            sha256: sha256.to_ascii_lowercase(),
-        })
+        fine.then(|| Offer { version: version.into(), file: file.into(), sha256: sha256.to_ascii_lowercase() })
     })
 }
 
@@ -276,8 +261,7 @@ fn unpack(package: Package, data: Vec<u8>) -> Result<Vec<u8>, String> {
             }
         }
         Package::Zip => {
-            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data))
-                .map_err(|e| bad(e.to_string()))?;
+            let mut zip = zip::ZipArchive::new(std::io::Cursor::new(data)).map_err(|e| bad(e.to_string()))?;
             for i in 0..zip.len() {
                 let f = zip.by_index(i).map_err(|e| bad(e.to_string()))?;
                 if f.name().is_ok_and(|n| n.ends_with("/PsyWave.exe")) {
@@ -303,8 +287,7 @@ fn replace(program: &Path, new: &[u8], version: &str) -> Result<(), String> {
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(program).map_or(0o755, |m| m.permissions().mode());
-            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode | 0o100))
-                .map_err(|e| e.to_string())?;
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode | 0o100)).map_err(|e| e.to_string())?;
         }
         if !starts(&tmp, version) {
             return Err("Ne démarre pas sur ce PC".into());

@@ -367,9 +367,7 @@ impl Shape {
             }
             // Newton : (J - I) d = -e
             let a = [0, 1, 2].map(|r| [0, 1, 2].map(|c| col[c][r] - f64::from((r == c) as u8)));
-            let cr = |a: D3, b: D3| {
-                [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
-            };
+            let cr = |a: D3, b: D3| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
             let (c0, c1, c2) = (cr(a[1], a[2]), cr(a[2], a[0]), cr(a[0], a[1]));
             let det = dd(a[0], c0);
             if det.abs() < 1e-9 {

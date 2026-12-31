@@ -1,6 +1,10 @@
 //! Image fantôme : en vol, compare l'image affichée (mélangée aux précédentes) à la même vue
 //! recalculée à l'arrêt. fantome <fractale> <trajet> <dossier>
-use psywave::{analysis::Features, render::{Gpu, Renderer}, scene::{Director, Kind}};
+use psywave::{
+    analysis::Features,
+    render::{Gpu, Renderer},
+    scene::{Director, Kind},
+};
 fn main() {
     let a: Vec<String> = std::env::args().skip(1).collect();
     let (w, h) = (960u32, 540u32);
@@ -9,10 +13,16 @@ fn main() {
     std::fs::create_dir_all(&a[2]).unwrap();
     let gpu = Gpu::open(wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()), None).unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
-    let out = gpu.device.create_texture(&wgpu::TextureDescriptor { label: None,
-        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 }, mip_level_count: 1, sample_count: 1,
-        dimension: wgpu::TextureDimension::D2, format, view_formats: &[],
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC });
+    let out = gpu.device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format,
+        view_formats: &[],
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+    });
     let view = out.create_view(&Default::default());
     let mut r = Renderer::new(&gpu, format, [w, h]);
     (r.adapt.scale, r.adapt.enabled) = (1.0, false);
@@ -50,7 +60,11 @@ fn main() {
         for (n, px) in [("vol", moving), ("vrai", still)] {
             let mut px = px;
             px.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255);
-            let mut e = png::Encoder::new(std::io::BufWriter::new(std::fs::File::create(format!("{}/{k:02}{n}.png", a[2])).unwrap()), w, h);
+            let mut e = png::Encoder::new(
+                std::io::BufWriter::new(std::fs::File::create(format!("{}/{k:02}{n}.png", a[2])).unwrap()),
+                w,
+                h,
+            );
             e.set_color(png::ColorType::Rgba);
             e.write_header().unwrap().write_image_data(&px).unwrap();
         }

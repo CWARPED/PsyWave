@@ -118,11 +118,8 @@ impl Settings {
 
     pub fn to_text(&self) -> String {
         let mut t = String::new();
-        let off: Vec<String> = Kind::ALL
-            .into_iter()
-            .filter(|k| !self.cycle.enabled[*k as usize])
-            .map(|k| format!("{k:?}"))
-            .collect();
+        let off: Vec<String> =
+            Kind::ALL.into_iter().filter(|k| !self.cycle.enabled[*k as usize]).map(|k| format!("{k:?}")).collect();
         let mut put = |k: &str, v: String| {
             let _ = writeln!(t, "{k} = {v}");
         };
@@ -179,16 +176,13 @@ impl Settings {
                 "mode_3d" => flag(v, &mut s.solid),
                 "fractales_exclues" => {
                     for k in Kind::ALL {
-                        s.cycle.enabled[k as usize] =
-                            !v.split_whitespace().any(|n| n == format!("{k:?}"));
+                        s.cycle.enabled[k as usize] = !v.split_whitespace().any(|n| n == format!("{k:?}"));
                     }
                 }
                 "changement_auto" => flag(v, &mut s.cycle.auto),
                 "changement_secondes" => num(v, &mut s.cycle.period, 10.0, 600.0),
                 "changement_passages_forts" => flag(v, &mut s.cycle.surges),
-                "palette" => {
-                    s.palette = v.parse().unwrap_or(0) % crate::scene::palette::PALETTES.len()
-                }
+                "palette" => s.palette = v.parse().unwrap_or(0) % crate::scene::palette::PALETTES.len(),
                 "vitesse" => num(v, &mut s.speed, 0.0, MAX_SPEED),
                 "souris" => num(v, &mut s.mouse, 0.2, 3.0),
                 "regard_inverse" => flag(v, &mut s.invert),
@@ -240,6 +234,8 @@ fn les_reglages_survivent_a_un_aller_retour() {
     s.mic_id = "{0.0.1.00000000}.{a=b}".into();
     assert_eq!(Settings::parse(&s.to_text()), s);
     // Fichier abîmé : rien ne casse, les valeurs restent dans leurs bornes.
-    let bad = Settings::parse("palette = 99\nluminosite = NaN\nhalo = 50\n???\nfractales_exclues = Mandelbrot Julia Ship Tricorn");
+    let bad = Settings::parse(
+        "palette = 99\nluminosite = NaN\nhalo = 50\n???\nfractales_exclues = Mandelbrot Julia Ship Tricorn",
+    );
     assert!(bad.palette < 6 && bad.brightness == 1.0 && bad.glow == 2.0 && bad.cycle.count(false) == 4);
 }

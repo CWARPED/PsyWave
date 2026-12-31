@@ -64,8 +64,17 @@ impl Pad {
     /// Raccourcis demandés par les boutons qui viennent d'être enfoncés (touches du clavier).
     pub fn orders(&self, before: u32) -> Vec<&'static str> {
         let map = [
-            (A, "n"), (B, "b"), (X, " "), (Y, "v"), (BACK, "Tab"), (START, "m"), (R3, "r"),
-            (UP, "+"), (DOWN, "-"), (LEFT, "c"), (RIGHT, "p"),
+            (A, "n"),
+            (B, "b"),
+            (X, " "),
+            (Y, "v"),
+            (BACK, "Tab"),
+            (START, "m"),
+            (R3, "r"),
+            (UP, "+"),
+            (DOWN, "-"),
+            (LEFT, "c"),
+            (RIGHT, "p"),
         ];
         let new = self.buttons & !before;
         map.iter().filter(|m| new & m.0 != 0).map(|m| m.1).collect()

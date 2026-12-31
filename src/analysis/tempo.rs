@@ -53,14 +53,13 @@ impl Tempo {
         let n = self.filled;
         let start = (self.pos + LEN - n) % LEN;
         // Lissage court : les battements réels ne tombent pas pile sur un bloc.
-        let at = |i: isize| -> f32 {
-            if i < 0 || i >= n as isize { 0.0 } else { self.hist[(start + i as usize) % LEN] }
-        };
+        let at =
+            |i: isize| -> f32 { if i < 0 || i >= n as isize { 0.0 } else { self.hist[(start + i as usize) % LEN] } };
         let mut line = std::mem::take(&mut self.line);
         line.clear();
-        line.extend((0..n as isize).map(|i| {
-            0.4 * at(i) + 0.2 * (at(i - 1) + at(i + 1)) + 0.1 * (at(i - 2) + at(i + 2))
-        }));
+        line.extend(
+            (0..n as isize).map(|i| 0.4 * at(i) + 0.2 * (at(i - 1) + at(i + 1)) + 0.1 * (at(i - 2) + at(i + 2))),
+        );
         let mean = line.iter().sum::<f32>() / n as f32;
         line.iter_mut().for_each(|x| *x -= mean);
         let energy = line.iter().map(|x| x * x).sum::<f32>() / n as f32;

@@ -455,7 +455,8 @@ impl World {
                 if curved && !hidden && (0.2 / w.k > 3e3 * unit || must) {
                     // Assez vaste pour paraître plate : on la garde ainsi.
                     let ((v, thin), h) = (signed(&s, w.p, n), 1e-7);
-                    let slope = [X, Y, Z].map(|e| (signed(&s, plus(w.p, e, h), n).0 - signed(&s, plus(w.p, e, -h), n).0) / (2.0 * h));
+                    let slope = [X, Y, Z]
+                        .map(|e| (signed(&s, plus(w.p, e, h), n).0 - signed(&s, plus(w.p, e, -h), n).0) / (2.0 * h));
                     flats.push((w.frame.map(|c| dd(c, slope)), v / w.k, thin, 0.2 / w.k));
                     hidden = true;
                 }
@@ -478,7 +479,9 @@ impl World {
         let (mut p, k, mut frame, walls, flats) = best?;
         // Vue en miroir : la forme est symétrique, on passe de l'autre côté.
         let [a, b, c] = frame;
-        if a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]) < 0.0 {
+        if a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])
+            < 0.0
+        {
             let m = mirrors(s.fold, 0).first().copied().unwrap_or(X);
             p = plus(p, m, -2.0 * dd(p, m));
             frame = frame.map(|c| plus(c, m, -2.0 * dd(c, m)));
@@ -825,9 +828,7 @@ impl Body {
     /// Plus petite échelle utile en ce point.
     fn floor(&self, c: D3) -> f64 {
         match self {
-            Body::Fold(w) if w.shape.fold == Fold::Tree || w.shape.fold.inversive() => {
-                grain(w, w.inside(c))
-            }
+            Body::Fold(w) if w.shape.fold == Fold::Tree || w.shape.fold.inversive() => grain(w, w.inside(c)),
             Body::Fold(_) => FLOOR,
             Body::Orbit(..) => 2e-12,
         }
@@ -955,7 +956,11 @@ impl Fly {
         if self.facing > 0.0 {
             // On tourne vers le cœur de la forme, sans à-coup.
             self.facing -= dt;
-            let heart = if matches!(&self.body, Body::Fold(w) if w.shape.fold == Fold::Tree) { [0.0, 1.2, 0.0] } else { [0.0; 3] };
+            let heart = if matches!(&self.body, Body::Fold(w) if w.shape.fold == Fold::Tree) {
+                [0.0, 1.2, 0.0]
+            } else {
+                [0.0; 3]
+            };
             // De près, le cœur peut être derrière un miroir : on se tourne vers la matière voisine.
             let near = self.away().map(|v| -v);
             let to = if self.unit < 0.1 || self.gone > 0.0 { near } else { plus(heart, self.at, -1.0) };
@@ -1049,7 +1054,8 @@ impl Fly {
     fn lamp(&self, a: f64) -> D3 {
         let c = &self.cam;
         let v = [0.9 * a.cos(), 0.7, -0.35 + 0.5 * a.sin()];
-        let d = [0, 1, 2].map(|i| f64::from(c.right[i]) * v[0] + f64::from(c.up[i]) * v[1] + f64::from(c.fwd[i]) * v[2]);
+        let d =
+            [0, 1, 2].map(|i| f64::from(c.right[i]) * v[0] + f64::from(c.up[i]) * v[1] + f64::from(c.fwd[i]) * v[2]);
         let l = dd(d, d).sqrt();
         d.map(|x| x / l)
     }
@@ -1101,7 +1107,14 @@ impl Fly {
         let mut p = vec![[0.0; 4]; super::STOPS + TRACK];
         self.fill(&mut p, 1.0);
         let h = p[super::STOPS + 3];
-        format!("{:.4},{:.2},{:.2},{},{}", (self.unit.ln() - self.gone) / 2.302585, self.gone / 2.302585, self.unit / self.clearance, h[2], h[1].max(h[3]))
+        format!(
+            "{:.4},{:.2},{:.2},{},{}",
+            (self.unit.ln() - self.gone) / 2.302585,
+            self.gone / 2.302585,
+            self.unit / self.clearance,
+            h[2],
+            h[1].max(h[3])
+        )
     }
 
     /// Coupe l'élan (essais).
@@ -1175,7 +1188,9 @@ impl Fly {
     /// S'y place si l'endroit est libre. `short` : pas si court que rien n'a pu être traversé.
     fn settle(&mut self, to: D3, floor: f64, short: bool) -> bool {
         let d = self.body.distance(to, self.unit);
-        let ok = dd(to, to) < self.edge * self.edge && d > 0.0 && (d > floor && (short || d > 0.3 * self.clearance) || d > self.clearance);
+        let ok = dd(to, to) < self.edge * self.edge
+            && d > 0.0
+            && (d > floor && (short || d > 0.3 * self.clearance) || d > self.clearance);
         if ok {
             (self.at, self.clearance) = (to, d);
         }
@@ -1386,8 +1401,13 @@ impl Map {
             self.samples.push(self.plan.escape(&skip, r, [shift[0] + at[0], shift[1] + at[1]], cap));
             if self.samples.len() == NX * NY {
                 let l = Level::of(&self.samples, 1.0);
-                let near = |i: &usize| self.samples[*i].map_or(9.0, |s| s.dist) + 0.1 * place(i * 137 % (NX * NY)).map(f64::abs).iter().sum::<f64>();
-                self.detail = (0..NX * NY).min_by(|a, b| near(a).total_cmp(&near(b))).map_or([0.0; 2], |i| place(i * 137 % (NX * NY)));
+                let near = |i: &usize| {
+                    self.samples[*i].map_or(9.0, |s| s.dist)
+                        + 0.1 * place(i * 137 % (NX * NY)).map(f64::abs).iter().sum::<f64>()
+                };
+                self.detail = (0..NX * NY)
+                    .min_by(|a, b| near(a).total_cmp(&near(b)))
+                    .map_or([0.0; 2], |i| place(i * 137 % (NX * NY)));
                 (self.target.flat, self.target.inside) = (l.flat, l.inside);
                 if l.max_iter > 0.0 {
                     // Marge pour le zoom en cours.
@@ -1428,7 +1448,14 @@ impl Map {
     /// profondeur, trajectoire, écart à la référence, tours permis, tours voulus
     pub fn inner(&self) -> String {
         let r = self.log_radius.exp();
-        format!("{:.4},{},{:.2},{:.0},{:.0}", self.log_radius / 2.302585, self.plan.id & 0xffff, self.off[0].hypot(self.off[1]) / r, self.level.max_iter, self.target.max_iter)
+        format!(
+            "{:.4},{},{:.2},{:.0},{:.0}",
+            self.log_radius / 2.302585,
+            self.plan.id & 0xffff,
+            self.off[0].hypot(self.off[1]) / r,
+            self.level.max_iter,
+            self.target.max_iter
+        )
     }
     /// Endroit le plus détaillé, en demi-hauteurs d'écran depuis le centre (essais).
     pub fn detail(&self) -> [f32; 2] {
@@ -1477,8 +1504,17 @@ fn zoom_2d_sans_fond() {
                 let l = &m.target;
                 println!(
                     "{which} tour {} rayon 1e{:.0} : couleurs {:.0}..{:.0}, tours {:.0}, uni {:.2}, plein {:.2}, trajectoire {}, morceaux {}, écart {:.1e}, proches de zéro {}",
-                    i / 100, m.log_radius / 2.302585, l.lo, l.hi, l.max_iter, l.flat, l.inside, m.plan.orbit.len(), m.origin[0].limbs(),
-                    m.off[0].hypot(m.off[1]) / m.log_radius.exp(), m.plan.tiny.len()
+                    i / 100,
+                    m.log_radius / 2.302585,
+                    l.lo,
+                    l.hi,
+                    l.max_iter,
+                    l.flat,
+                    l.inside,
+                    m.plan.orbit.len(),
+                    m.origin[0].limbs(),
+                    m.off[0].hypot(m.off[1]) / m.log_radius.exp(),
+                    m.plan.tiny.len()
                 );
             }
             assert!(m.lost < 3.0, "{which} : vue vide à 1e{:.0}", m.log_radius / 2.302585);
@@ -1540,7 +1576,10 @@ fn vol_3d_sans_fond() {
                 }
             }
             let depth = (f.unit.ln() - f.gone) / std::f64::consts::LN_10;
-            line += &format!(" | 1e{depth:.0}, {moves} changements, rayons changés {:.1} %, bloqué {stuck}", 100.0 * worst / f64::from(moves.max(1)));
+            line += &format!(
+                " | 1e{depth:.0}, {moves} changements, rayons changés {:.1} %, bloqué {stuck}",
+                100.0 * worst / f64::from(moves.max(1))
+            );
             bad += (worst / f64::from(moves.max(1)) > 0.05 || stuck > 0) as u32;
             deepest = deepest.min(depth);
         }
@@ -1596,7 +1635,8 @@ fn carte_fidele() {
                             e = plus(e, w, if jump == 0.0 { -2.0 * d } else { -jump } / l);
                         }
                     }
-                    let mut p = [0, 1, 2].map(|i| f64::from(out[i][3]) + dd(wide([out[i][0], out[i][1], out[i][2]]), e));
+                    let mut p =
+                        [0, 1, 2].map(|i| f64::from(out[i][3]) + dd(wide([out[i][0], out[i][1], out[i][2]]), e));
                     let mut k = f64::from(out[3][0]);
                     let mut frame = [X, Y, Z];
                     for n in out[3][1] as usize..DEEP {
@@ -1611,12 +1651,22 @@ fn carte_fidele() {
                     total += 1;
                 }
                 if bad > 6 {
-                    println!("  {fold:?} {seed} image {i} : faux {bad}, parois {}, tours {}, origine 1e{:.1}, échelle/dég {:.1}", out[3][2], out[3][1], f.gone / 2.302585, f.unit / f.clearance);
+                    println!(
+                        "  {fold:?} {seed} image {i} : faux {bad}, parois {}, tours {}, origine 1e{:.1}, échelle/dég {:.1}",
+                        out[3][2],
+                        out[3][1],
+                        f.gone / 2.302585,
+                        f.unit / f.clearance
+                    );
                 }
                 wrong += bad;
                 worst = worst.max(bad);
             }
         }
-        println!("{fold:?} : points faux {:.2} %, pire image {:.0} %, sauts de distance {hops}, parois max {most}", 100.0 * wrong as f32 / total as f32, worst as f32 / 2.0);
+        println!(
+            "{fold:?} : points faux {:.2} %, pire image {:.0} %, sauts de distance {hops}, parois max {most}",
+            100.0 * wrong as f32 / total as f32,
+            worst as f32 / 2.0
+        );
     }
 }

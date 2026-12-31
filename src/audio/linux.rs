@@ -25,17 +25,11 @@ fn spawn(input: &Input) -> std::io::Result<Child> {
         .args(["--rate", &SAMPLE_RATE.to_string()])
         .args(["--latency", "256"])
         .arg("-P")
-        .arg(format!(
-            "{{ stream.capture.sink={} node.name=PsyWave media.name=PsyWave }}",
-            !input.is_mic()
-        ));
+        .arg(format!("{{ stream.capture.sink={} node.name=PsyWave media.name=PsyWave }}", !input.is_mic()));
     if let Some(t) = input.device() {
         cmd.args(["--target", t]);
     }
-    cmd.arg("-")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+    cmd.arg("-").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     // Si PsyWave meurt brutalement, la capture ne doit pas rester orpheline.
     unsafe {
         cmd.pre_exec(|| {
@@ -51,30 +45,28 @@ impl SystemAudio {
         let stop = Arc::new(AtomicBool::new(false));
         let child = Arc::new(Mutex::new(None));
         let (stop2, child2) = (stop.clone(), child.clone());
-        let thread = std::thread::Builder::new()
-            .name("audio".into())
-            .spawn(move || {
-                while !stop2.load(Ordering::Relaxed) {
-                    match spawn(&input) {
-                        Ok(mut c) => {
-                            let mut out = c.stdout.take().unwrap();
-                            *child2.lock().unwrap() = Some(c);
-                            // Tuyau court : un retard ne peut pas s'accumuler en douce.
-                            unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 16384) };
-                            read_loop(&mut out, &mut sink, &stop2);
-                            if let Some(mut c) = child2.lock().unwrap().take() {
-                                let _ = c.kill();
-                                let _ = c.wait();
-                            }
+        let thread = std::thread::Builder::new().name("audio".into()).spawn(move || {
+            while !stop2.load(Ordering::Relaxed) {
+                match spawn(&input) {
+                    Ok(mut c) => {
+                        let mut out = c.stdout.take().unwrap();
+                        *child2.lock().unwrap() = Some(c);
+                        // Tuyau court : un retard ne peut pas s'accumuler en douce.
+                        unsafe { libc::fcntl(out.as_raw_fd(), libc::F_SETPIPE_SZ, 16384) };
+                        read_loop(&mut out, &mut sink, &stop2);
+                        if let Some(mut c) = child2.lock().unwrap().take() {
+                            let _ = c.kill();
+                            let _ = c.wait();
                         }
-                        Err(e) => log::warn!("pw-record indisponible : {e}"),
                     }
-                    // PipeWire redémarré ou absent : on retente sans bloquer l'image.
-                    if !stop2.load(Ordering::Relaxed) {
-                        std::thread::sleep(Duration::from_millis(500));
-                    }
+                    Err(e) => log::warn!("pw-record indisponible : {e}"),
                 }
-            })?;
+                // PipeWire redémarré ou absent : on retente sans bloquer l'image.
+                if !stop2.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        })?;
         Ok(Self { stop, child, thread: Some(thread) })
     }
 }

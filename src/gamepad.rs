@@ -73,7 +73,11 @@ mod linux {
             let mut s = self.0.lock().unwrap();
             // Une même manette peut apparaître deux fois (Steam) : on ne change que si
             // celle qui commande est au repos depuis un moment.
-            let idle = s.chosen.as_ref().and_then(|c| s.pads.get(c)).is_none_or(|(p, t)| !p.busy() && t.elapsed().as_secs() >= 1);
+            let idle = s
+                .chosen
+                .as_ref()
+                .and_then(|c| s.pads.get(c))
+                .is_none_or(|(p, t)| !p.busy() && t.elapsed().as_secs() >= 1);
             if idle && let Some(p) = s.pads.iter().find(|(_, (p, _))| p.busy()).map(|(k, _)| k.clone()) {
                 s.chosen = Some(p);
             }
@@ -112,8 +116,20 @@ mod linux {
                         let bit = match key {
                             Key::BTN_SOUTH => A,
                             Key::BTN_EAST => B,
-                            Key::BTN_NORTH => if swapped { X } else { Y },
-                            Key::BTN_WEST => if swapped { Y } else { X },
+                            Key::BTN_NORTH => {
+                                if swapped {
+                                    X
+                                } else {
+                                    Y
+                                }
+                            }
+                            Key::BTN_WEST => {
+                                if swapped {
+                                    Y
+                                } else {
+                                    X
+                                }
+                            }
                             Key::BTN_TL => LB,
                             Key::BTN_TR => RB,
                             Key::BTN_SELECT => BACK,
@@ -133,14 +149,22 @@ mod linux {
                             }
                             _ => 0,
                         };
-                        if v != 0 { tapped |= bit }
+                        if v != 0 {
+                            tapped |= bit
+                        }
                         if v != 0 { pad.buttons |= bit } else { pad.buttons &= !bit }
                     }
                     EventSummary::AbsoluteAxis(_, a, v) => {
                         let full = 2.0 * unit(a, v) - 1.0;
                         let mut cross = |no: u32, yes: u32| {
                             pad.buttons &= !(no | yes);
-                            let on = if v < 0 { no } else if v > 0 { yes } else { 0 };
+                            let on = if v < 0 {
+                                no
+                            } else if v > 0 {
+                                yes
+                            } else {
+                                0
+                            };
                             pad.buttons |= on;
                             tapped |= on;
                         };
@@ -210,9 +234,18 @@ mod windows {
                 return Reading { arrived, ..Default::default() };
             };
             let map = [
-                (Button::South, A), (Button::East, B), (Button::West, X), (Button::North, Y),
-                (Button::LeftTrigger, LB), (Button::RightTrigger, RB), (Button::Select, BACK), (Button::Start, START),
-                (Button::RightThumb, R3), (Button::DPadUp, UP), (Button::DPadDown, DOWN), (Button::DPadLeft, LEFT),
+                (Button::South, A),
+                (Button::East, B),
+                (Button::West, X),
+                (Button::North, Y),
+                (Button::LeftTrigger, LB),
+                (Button::RightTrigger, RB),
+                (Button::Select, BACK),
+                (Button::Start, START),
+                (Button::RightThumb, R3),
+                (Button::DPadUp, UP),
+                (Button::DPadDown, DOWN),
+                (Button::DPadLeft, LEFT),
                 (Button::DPadRight, RIGHT),
             ];
             let pull = |b| p.button_data(b).map_or(0.0, |d| d.value());

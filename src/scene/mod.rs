@@ -21,8 +21,8 @@ use infinite::Dive;
 use orbit::{Orbiter, Pilot, Shape};
 use palette::{PALETTES, Palette};
 use std::sync::Arc;
-use trips::TRIPS;
 use std::sync::mpsc::{Receiver, TrySendError, sync_channel};
+use trips::TRIPS;
 
 pub struct Rng(u64);
 impl Rng {
@@ -77,7 +77,10 @@ struct Flight {
 
 enum Scene {
     Flight(Flight),
-    Orbit { orbiter: Box<Orbiter>, prev: orbit::Camera },
+    Orbit {
+        orbiter: Box<Orbiter>,
+        prev: orbit::Camera,
+    },
     Dive(Box<Dive>),
     /// Contrôle manuel, 3D et 2D.
     Fly(Box<Fly>),
@@ -656,7 +659,8 @@ impl Director {
             self.stay = 0.0;
         }
         // Mouvement du pilote adouci ; pas de changement automatique pendant qu'il pilote.
-        let steer = [0, 1].map(|i| if self.manual { 0.0 } else { self.pilot.steer[i] + self.pad.left[i] + self.pad.right[i] });
+        let steer =
+            [0, 1].map(|i| if self.manual { 0.0 } else { self.pilot.steer[i] + self.pad.left[i] + self.pad.right[i] });
         for (s, want) in self.steer.iter_mut().zip(steer) {
             s.step(want.clamp(-1.0, 1.0), dt, STEER_TIME);
         }
@@ -872,12 +876,6 @@ impl Layer {
                 plan = Some(m.plan.clone());
             }
         }
-        LayerView {
-            serial: self.serial,
-            kind: self.kind,
-            color_offset: self.color,
-            params: p,
-            plan,
-        }
+        LayerView { serial: self.serial, kind: self.kind, color_offset: self.color, params: p, plan }
     }
 }

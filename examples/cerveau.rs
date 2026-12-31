@@ -1,5 +1,8 @@
 //! Temps du processeur par image (`Director::update`), en vol libre puis en plongée.
-use psywave::{analysis::Features, scene::{Director, Kind}};
+use psywave::{
+    analysis::Features,
+    scene::{Director, Kind},
+};
 use std::time::Instant;
 fn main() {
     for k in Kind::ALL {
@@ -20,7 +23,13 @@ fn main() {
                 ms.push(t.elapsed().as_secs_f64() * 1e3);
             }
             ms.sort_by(f64::total_cmp);
-            line += &format!(" | {} médiane {:.3} 99% {:.3} max {:.2} ms", if manual { "vol" } else { "plongée" }, ms[600], ms[1188], ms[1199]);
+            line += &format!(
+                " | {} médiane {:.3} 99% {:.3} max {:.2} ms",
+                if manual { "vol" } else { "plongée" },
+                ms[600],
+                ms[1188],
+                ms[1199]
+            );
         }
         println!("{line}");
     }
