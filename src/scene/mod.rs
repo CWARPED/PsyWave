@@ -199,6 +199,8 @@ impl Kind {
 }
 
 pub struct View {
+    /// Assombrissement des coins, 0 à 1 : fixé à l'écran, il glisserait sur la matière en vol libre.
+    pub corners: f32,
     pub layers: [Option<LayerView>; 2],
     /// 0 = couche 0 seule, 1 = couche 1 seule.
     pub mix: f32,
@@ -282,6 +284,7 @@ pub struct Director {
     stay: f32,
     pub cycle: Cycle,
     pub evolve: bool,
+    corners: f32,
     pub palette_secs: f32,
     pub intensity: f32,
     pub soft: bool,
@@ -369,6 +372,7 @@ impl Director {
             stay: 0.0,
             cycle: Cycle::default(),
             evolve: false,
+            corners: 1.0,
             palette_secs: 30.0,
             intensity: 1.0,
             soft: false,
@@ -744,6 +748,9 @@ impl Director {
             }
         }
 
+        let flying = matches!(self.layer().map(|l| &l.scene), Some(Scene::Fly(_)));
+        self.corners += ((!flying) as u8 as f32 - self.corners) * (1.0 - (-dt / 0.6).exp());
+
         // Palette : fixe, ou en route vers la suivante si l'option est active.
         let count = PALETTES.len();
         if self.evolve {
@@ -771,6 +778,7 @@ impl Director {
             music: [bass * lamp, swell.max(0.0) * lamp, 0.45 * self.kick.x * lamp, f.kick * k * lamp],
             ring: [self.ring[0], self.ring[1] * lamp],
             time: self.time,
+            corners: self.corners,
             soft: self.soft,
         }
     }

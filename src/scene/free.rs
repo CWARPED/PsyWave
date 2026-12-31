@@ -860,6 +860,8 @@ pub struct Fly {
     window: f32,
     /// Direction de la lumière, fixe dans la matière.
     sun: D3,
+    /// Repère du ciel (haut, avant), fixe lui aussi : la brume prend ses couleurs.
+    sky: [D3; 2],
     /// Part des couleurs habituelles, vues de loin (volumes à une seule échelle).
     classic: f32,
     /// Temps restant pour se remettre face à la forme.
@@ -903,6 +905,7 @@ impl Fly {
             tone: unit,
             window: 0.55,
             sun: Z,
+            sky: [wide(cam.up), wide(cam.fwd)],
             classic: far_look(unit),
             facing: 0.0,
             lost: 0.0,
@@ -1011,7 +1014,12 @@ impl Fly {
         let want = seen.clamp(2.0 * self.clearance, 120.0 * self.clearance).clamp(floor, 2.5);
         // D'autant plus vite que l'écart est grand : un zoom rapide ne la sème pas.
         let gap = (want / self.unit).ln();
-        self.unit *= (gap * (1.0 - (-f64::from(dt) * (2.0 + 3.0 * gap.abs()).min(8.0 / gap.abs().max(1e-9))).exp())).exp();
+        // Seulement en se déplaçant : brume, creux et finesse en dépendent, et glisseraient
+        // sur la matière dès qu'on tourne la tête. Dans le vide, rien ne peut glisser.
+        let cruise = 0.25 * f64::from(dt) * self.unit.min(4.0 * self.clearance);
+        let go = if self.lost > 0.3 { 1.0 } else { (moved * self.unit / cruise.max(1e-300)).min(1.0) };
+        let rate = (2.0 + 3.0 * gap.abs()).min(8.0 / gap.abs().max(1e-9));
+        self.unit *= (gap * (1.0 - (-f64::from(dt) * go * rate).exp())).exp();
         self.follow(moved, dt);
         self.window += (0.25 - self.window) * (1.0 - (-dt / 0.7).exp());
         self.classic += (far_look(self.tone) - self.classic) * (1.0 - (-dt / 0.9).exp());
@@ -1079,6 +1087,7 @@ impl Fly {
         self.unit *= m.k;
         self.tone *= m.k;
         self.sun = m.turn(self.sun);
+        self.sky = self.sky.map(|v| m.turn(v));
         self.clearance *= m.k;
         self.depths = self.depths.map(|d| d + m.k.ln());
         self.grain += m.k.ln();
@@ -1187,8 +1196,9 @@ impl Fly {
         p[4] = e(thin(plus(self.old.0, self.at, -1.0)), 0.0);
         (p[5], p[6], p[7]) = (e(o.right, 0.0), e(o.up, 0.0), e(o.fwd, 0.0));
         p[8] = e(thin(self.at), self.unit as f32);
-        p[14] = [self.tone as f32, self.window, 0.0, 0.0];
-        p[15] = e(thin(self.sun), 0.0);
+        let [up, fwd] = self.sky.map(thin);
+        p[14] = [self.tone as f32, self.window, fwd[0], fwd[1]];
+        p[15] = e(thin(self.sun), fwd[2]);
         let track = super::STOPS;
         match &self.body {
             Body::Fold(w) => {
@@ -1204,6 +1214,7 @@ impl Fly {
                 }
             }
         }
+        (p[13][1], p[13][2], p[13][3]) = (up[0], up[1], up[2]);
     }
 }
 

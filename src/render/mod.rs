@@ -471,7 +471,7 @@ impl Renderer {
                     view.time,
                 ],
                 misc: [dt, !self.meter_valid as u8 as f32, self.quality.glow, self.quality.brightness],
-                look: [self.quality.contrast, self.quality.saturation, 0.0, 0.0],
+                look: [self.quality.contrast, self.quality.saturation, view.corners, 0.0],
             }),
         );
         self.meter_valid = true;

@@ -41,7 +41,7 @@ fn normal(p: vec3f, e: f32) -> vec3f {
 // `dir` est compté depuis la caméra dans les zooms sans fin.
 fn sky(dir: vec3f) -> vec3f {
     let h = 0.5 + 0.5 * dot(dir, normalize(vec3f(0.3, 0.2, 0.9)));
-    let sway = 0.5 + 0.5 * sin(dir.x * 3.0 + L.jitter.z * 0.05 + 2.0 * sin(dir.y * 2.0));
+    let sway = 0.5 + 0.5 * sin(dir.x * 3.0 + select(L.jitter.z * 0.05, 0.0, L.p[9].z > 0.5) + 2.0 * sin(dir.y * 2.0));
     let base = mix(L.pal[0].rgb, L.pal[1].rgb, h * 0.6) * 0.45;
     return base + palette(L.color.x + 0.3 * h) * 0.035 * sway * (1.0 + 1.5 * L.music.x);
 }
@@ -100,6 +100,16 @@ fn ray(px: vec2f) -> Ray {
     let fov = L.p[1].w;
     let rd = normalize(L.p[3].xyz + fov * (uv.x * L.p[1].xyz + uv.y * L.p[2].xyz));
     return Ray(L.p[0].xyz, rd, uv, fov * 2.0 * L.res.w);
+}
+/// Repère du ciel : celui de la caméra en voyage, fixe en vol libre, sinon le ciel et la
+/// brume glisseraient sur la matière quand on tourne la tête.
+fn sky_frame() -> mat3x3f {
+    if (L.p[9].z < 0.5) { return mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz); }
+    // Volumes à une seule échelle : le ciel y est déjà fixe dans le monde.
+    if (L.p[3].w < 0.5) { return mat3x3f(vec3f(1.0, 0.0, 0.0), vec3f(0.0, 1.0, 0.0), vec3f(0.0, 0.0, 1.0)); }
+    let up = L.p[13].yzw;
+    let fwd = vec3f(L.p[14].zw, L.p[15].w);
+    return mat3x3f(cross(fwd, up), up, fwd);
 }
 fn sunlight() -> vec3f {
     // Lumière principale qui tourne lentement, plus une lampe portée par la caméra.
@@ -224,8 +234,9 @@ fn turn_of() -> vec2i {
     let r = ray(frag.xy);
     let rd = r.rd;
     let dive = L.p[3].w > 0.5;
-    let cam = mat3x3f(L.p[1].xyz, L.p[2].xyz, L.p[3].xyz);
-    let sky_dir = select(rd, rd * cam, dive);
+    let heaven = sky_frame();
+    let fixed = dive || L.p[9].z > 0.5;
+    let sky_dir = select(rd, rd * heaven, fixed);
     let disc = span(rd).z;
     let far = 40.0;
     let at = vec2i(frag.xy);
@@ -285,7 +296,7 @@ fn turn_of() -> vec2i {
     col += albedo * ao * mix(L.pal[1].rgb, vec3f(0.45, 0.5, 0.6), 0.6) * 0.9;
     col += albedo * head * ao * 0.7 / (1.0 + 2.5 * t * t) * beat;
     col += L.glow.rgb * spec * (0.5 + 2.2 * L.music.z);
-    col += sky(select(reflect(rd, n), reflect(rd, n) * cam, dive)) * rim * ao * 1.5;
+    col += sky(select(reflect(rd, n), reflect(rd, n) * heaven, fixed)) * rim * ao * 1.5;
     // Veines lumineuses au creux de la forme : le kick les allume.
     let vein = select(exp(-tr.y * 34.0) + 0.7 * exp(-tr.x * 40.0), 1.2 * exp(-tr.z * 9.0), dive);
     col += glow_col * vein * ao * (0.10 + 1.5 * L.music.z);

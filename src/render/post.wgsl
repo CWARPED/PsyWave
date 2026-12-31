@@ -3,7 +3,7 @@ struct Post {
     mixing: vec4f,  // fondu 0..1, couche 0 présente, couche 1 présente, mode doux
     fx: vec4f,      // accent, rayon de l'onde, force de l'onde, temps
     misc: vec4f,    // durée de l'image, remise à zéro, halo, luminosité
-    look: vec4f,    // contraste, saturation
+    look: vec4f,    // contraste, saturation, coins sombres
 };
 @group(0) @binding(0) var<uniform> P: Post;
 @group(0) @binding(1) var a: texture_2d<f32>;
@@ -88,7 +88,7 @@ fn tonemap(x: vec3f) -> vec3f {
     let w = (length(q) - P.fx.y * 1.9) * 5.0;
     col *= 1.0 + 0.30 * P.fx.z * exp(-w * w) * exp(-P.fx.y * 1.6);
     col *= 1.0 + 0.16 * P.fx.x;
-    col *= 1.0 - 0.13 * dot(q, q) * 0.45;
+    col *= 1.0 - 0.13 * dot(q, q) * 0.45 * P.look.z;
     col = tonemap(col) * min(gain, 1.0) + tonemap(col * max(gain, 1.0)) - tonemap(col);
     col *= P.misc.w;
     if (P.look.x != 1.0) { col = 0.18 * pow(max(col, vec3f(1e-6)) / 0.18, vec3f(P.look.x)); }
