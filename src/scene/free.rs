@@ -1104,6 +1104,12 @@ impl Fly {
         format!("{:.4},{:.2},{:.2},{},{}", (self.unit.ln() - self.gone) / 2.302585, self.gone / 2.302585, self.unit / self.clearance, h[2], h[1].max(h[3]))
     }
 
+    /// Coupe l'élan (essais).
+    pub fn rest(&mut self) {
+        (self.glide, self.slide) = ([0.0; 3], [0.0; 3]);
+        (self.go, self.spin, self.look) = ([Spring::at(0.0); 3], [Spring::at(0.0); 3], [0.0; 2]);
+    }
+
     /// Direction du détail plus fin le plus proche, si l'on bute sur du lisse.
     fn finer(&self, ahead: D3) -> D3 {
         let Body::Fold(w) = &self.body else { return [0.0; 3] };

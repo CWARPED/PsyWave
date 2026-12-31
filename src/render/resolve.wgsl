@@ -25,7 +25,9 @@ fn previous(uv: vec2f, depth: f32) -> vec2f {
     } else {
         let fov = L.p[1].w;
         let rd = normalize(L.p[3].xyz + fov * (s.x * L.p[1].xyz + s.y * L.p[2].xyz));
-        let w = L.p[0].xyz + rd * depth * L.p[8].w - L.p[4].xyz;
+        // En unités de vue : compté dans le monde, l'écart passerait sous la borne en
+        // profondeur, et l'ancienne image glisserait par-dessus la nouvelle.
+        let w = (L.p[0].xyz - L.p[4].xyz) / L.p[8].w + rd * depth;
         let z = max(dot(w, L.p[7].xyz), 1e-4) * fov;
         o = vec2f(dot(w, L.p[5].xyz), dot(w, L.p[6].xyz)) / z;
     }
