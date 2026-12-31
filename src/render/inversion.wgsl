@@ -29,14 +29,16 @@ fn de(x0: vec3f) -> f32 {
     var x = x0;
     let free = L.p[9].z > 0.5;
     var at = 16;
+    var q: vec3f;
     if (free) {
-        let q = enter(x / L.p[8].w);
+        q = enter(x / L.p[8].w);
         x = vec3f(dot(L.p[16].xyz, q), dot(L.p[17].xyz, q), dot(L.p[18].xyz, q));
         at = 20 + i32(L.p[19].z);
     }
     var p = L.p[at].xyz + x;
     var s = 1.0;
     var near = true;
+    var after = 0;
     var d = 1e9;
     trap = vec4f(0.0);
     weight = 1e-4;
@@ -77,6 +79,11 @@ fn de(x0: vec3f) -> f32 {
             near = false;
             p = stop + x;
         }
+        // Bulles : hors de la trajectoire suivie, la distance ne change plus après quelques tours.
+        if (BUBBLES && !near && !painting) {
+            after += 1;
+            if (after > 20) { break; }
+        }
         let origin = select(p, stop, near);
         var sgn = vec3f(1.0);
         var base: vec3f;
@@ -108,7 +115,6 @@ fn de(x0: vec3f) -> f32 {
     trap /= weight;
     if (free) {
         // Parois de copies bien plus grandes : elles paraissent plates.
-        let q = enter(x0 / L.p[8].w);
         for (var i = 0; i < i32(L.p[9].w); i++) {
             let f = L.p[i32(L.p[9].y) + i];
             let v = dot(f.xyz, q) + f.w;

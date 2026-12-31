@@ -18,6 +18,7 @@ fn main() {
     (r.adapt.scale, r.adapt.enabled) = (1.0, false);
     let mut d = Director::starting(a[1].parse::<u64>().unwrap() + 1, kind);
     d.cycle.auto = false;
+    d.drift = false;
     d.set_palette(3);
     // Musique constante : seules les dérives lentes restent.
     let q = Features { bass: 0.8, energy: 0.8, presence: 1.0, ..Default::default() };

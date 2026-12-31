@@ -276,10 +276,13 @@ impl Renderer {
 
         let common = include_str!("common.wgsl");
         let module = |label, src: String| {
-            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            let desc = wgpu::ShaderModuleDescriptor {
                 label: Some(label),
                 source: wgpu::ShaderSource::Wgsl(src.into()),
-            })
+            };
+            // SAFETY : ces programmes sont les nôtres ; toutes leurs boucles ont une fin et
+            // leurs indices restent dans les tableaux. Sans ces contrôles, 1 à 5 % de gagné.
+            unsafe { device.create_shader_module_trusted(desc, wgpu::ShaderRuntimeChecks::unchecked()) }
         };
         let pipeline = |label, l: &wgpu::BindGroupLayout, m: &wgpu::ShaderModule, entry, format| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

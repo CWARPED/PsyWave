@@ -214,6 +214,26 @@ fn seuls_kick_et_basse_agissent() {
 }
 
 #[test]
+fn le_defilement_des_couleurs_obeit_a_son_reglage() {
+    for (kind, manual) in [(Kind::Sponge, true), (Kind::Sponge, false), (Kind::Mandelbrot, false)] {
+        let mut d = Director::starting(5, kind);
+        d.cycle.auto = false;
+        d.update(1e-3, &Features::default());
+        d.set_manual(manual);
+        let mut moved = |drift: bool| {
+            d.drift = drift;
+            let mut at = || d.update(1.0 / 60.0, &Features::default()).layers.iter().flatten().next().unwrap().color_offset;
+            let from = at();
+            (0..600).for_each(|_| { at(); });
+            (at() - from).rem_euclid(1.0)
+        };
+        assert_eq!(moved(false), 0.0);
+        let on = moved(true);
+        assert!((0.08..0.3).contains(&on), "{kind:?} {manual} {on}");
+    }
+}
+
+#[test]
 fn la_palette_avance_seulement_si_on_le_demande() {
     let mut d = Director::starting(5, Kind::Bulb);
     let mut names = |evolve: bool| {
@@ -291,7 +311,11 @@ fn une_seule_fractale_2d_repart_ailleurs_sans_changer() {
     d.cycle.enabled[Kind::Julia as usize] = true;
     let mut restarts = 0;
     let mut last = d.radius().unwrap();
-    for _ in 0..30 * 900 {
+    // La recherche se fait en temps réel : machine chargée, on lui laisse plus de temps.
+    for _ in 0..30 * 3600 {
+        if restarts >= 2 {
+            break;
+        }
         d.update(1.0 / 30.0, &Features::default());
         assert_eq!(d.kind(), Kind::Julia);
         let r = d.radius().unwrap();

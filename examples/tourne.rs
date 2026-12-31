@@ -19,6 +19,7 @@ fn main() {
     (r.adapt.scale, r.adapt.enabled) = (1.0, false);
     let mut d = Director::starting(a[1].parse::<u64>().unwrap() + 1, kind);
     d.cycle.auto = false;
+    d.drift = false;
     d.set_palette(5);
     let (q, dt) = (Features::default(), 1.0 / 60.0);
     let mut shot = |d: &mut Director, n: usize| -> (Vec<u8>, M, f32) {
