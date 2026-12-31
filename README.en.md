@@ -35,7 +35,7 @@ You need a Vulkan-capable graphics card with an up-to-date driver. On Linux, you
 Start your music, then PsyWave. Move the mouse and click **Réglages**, or press **M**, to open the settings:
 
 - **Fractales**: which fractals are in the cycle, and the time between changes
-- **Couleurs**: palettes, evolving colors, strength of the reaction to sound, soft mode
+- **Couleurs**: palettes, color drift, evolving colors, strength of the reaction to sound, soft mode
 - **Image**: resolution, 3D detail, glow, brightness, contrast, saturation, full screen
 - **Son**: PC audio (*Son du PC*) or microphone (*Micro*)
 
