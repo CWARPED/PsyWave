@@ -5,6 +5,12 @@ fn map(q: vec3f) -> f32 {
     return de(L.p[EYE].xyz + q * view_unit()) / view_unit();
 }
 
+/// Portée du regard, en unités de vue.
+fn sight() -> f32 { return select(9.0, L.p[OLD_EYE].w, free_flight()); }
+/// Taille du relief utile à la distance `t` : au loin, couleurs, ombres et creux se lisent
+/// sur des formes plus grandes, sinon ils tomberaient sous le pixel.
+fn relief(t: f32) -> f32 { return select(1.0, clamp(t / 6.0, 1.0, 20.0), free_flight()); }
+
 /// Profondeur en dessous de laquelle le détail ne s'affine plus.
 fn closest() -> f32 { return select(0.02, L.p[UP].w, free_flight()); }
 
@@ -14,7 +20,7 @@ fn tint(p: vec3f, s: f32) {
     if (!painting) { return; }
     // En vol libre, une fenêtre plus large : les couleurs changent moins vite en avançant.
     let free = free_flight();
-    let x = log(s * select(view_unit(), L.p[TONE].x, free));
+    let x = log(s * select(view_unit(), L.p[TONE].x, free) * broad);
     let w = share * exp(-select(0.55, L.p[TONE].y, free) * (x - 1.4) * (x - 1.4));
     let r2 = dot(p, p);
     trap += w * vec4f(abs(p), r2) / (1.0 + 0.3 * r2);
@@ -47,15 +53,20 @@ fn sky(dir: vec3f) -> vec3f {
 }
 
 // Brume : épaisseur entre la caméra et la distance `t`. Elle est totale juste avant la fin des
-// rayons (9), pour que les lointains s'effacent peu à peu sans jamais être coupés.
+// rayons, pour que les lointains s'effacent peu à peu sans jamais être coupés.
 fn haze(t: f32) -> f32 {
+    if (free_flight()) {
+        // Très lente : en approchant d'une paroi, l'échelle rétrécit et tout le reste paraît
+        // s'éloigner d'autant. Le fond doit pourtant rester visible.
+        return 0.25 * log(1.0 + 0.2 * t * t) + 7.0 * smoothstep(0.4, 1.0, t / sight());
+    }
     let deep = endless();
-    return select(0.16, 0.055, deep) * t * t + select(0.0, 7.0 * smoothstep(5.0, 9.0, t), deep || free_flight());
+    return select(0.16, 0.055, deep) * t * t + select(0.0, 7.0 * smoothstep(5.0, 9.0, t), deep);
 }
 // Halo d'un bord, compté en écart au rayon : il s'éteint avec la brume, sinon il dessinerait
 // le contour d'une matière qu'on ne voit plus. De près, rien ne change.
 fn rim_at(dist: f32, t: f32) -> f32 {
-    return dist / max(t, 1e-3) + max(haze(t) - select(1.44, 0.22, endless()), 0.0) / 150.0;
+    return dist / max(t, 1e-3) + max(haze(t) - select(1.44, 0.22, endless() && !free_flight()), 0.0) / 150.0;
 }
 
 // Éclaireur : un rayon pour 8 x 8 pixels, assez large pour les couvrir tous. Il s'arrête
@@ -74,7 +85,7 @@ fn rim_at(dist: f32, t: f32) -> f32 {
     let free = free_flight();
     let away = length(select(ro, L.p[ORIGIN].xyz, free));
     var t = select(max(away - sqrt(BOUND), 0.0) / view_unit(), 0.0, dive);
-    let t_max = select((away + sqrt(BOUND)) / view_unit(), 9.0, dive || free);
+    let t_max = select((away + sqrt(BOUND)) / view_unit(), sight(), dive || free);
     var halo = 1e4;
     for (var i = 0; i < 120; i++) {
         fine = 6.0 / (wide * max(t, closest()) * view_unit());
@@ -96,7 +107,7 @@ fn span(rd: vec3f) -> vec3f {
     let disc = bd * bd - dot(ro, ro) + BOUND;
     let half = sqrt(max(disc, 0.0));
     let end = (-bd + half) / view_unit();
-    return vec3f(max(-bd - half, 0.0) / view_unit(), select(end, min(end, 9.0), free), disc);
+    return vec3f(max(-bd - half, 0.0) / view_unit(), select(end, min(end, sight()), free), disc);
 }
 
 struct Ray {
@@ -162,7 +173,7 @@ fn turn_of() -> vec2i {
     let bounds = span(rd);
     if (!dive && (bounds.z < 0.0 || bounds.y < 0.0)) { return vec4f(-1.0, 0.0, 0.0, 1e4); }
     var t = select(bounds.x, 0.0, dive);
-    let t_max = select(bounds.y, 9.0, dive);
+    let t_max = select(bounds.y, sight(), dive);
 
     let tile = frag.xy / TILE;
     let start = textureLoad(scout, vec2i(tile), 0);
@@ -213,27 +224,28 @@ fn turn_of() -> vec2i {
     let sun = sunlight();
     fine *= 0.25; // ombres et creux : un relief plus grossier suffit
     var shadow = 1.0;
+    let wide = relief(t);
     var s = eps * 4.0;
     // Ombres désactivées : une pénombre moyenne garde le relief lisible.
-    if (L.color.w < 0.5) { shadow = 0.7; s = 9.0; }
+    if (L.color.w < 0.5) { shadow = 0.7; s = 1e9; }
     // Face à l'opposé de la lumière : noire de toute façon.
-    if (dot(n, sun) <= 0.0) { shadow = 0.0; s = 9.0; }
+    if (dot(n, sun) <= 0.0) { shadow = 0.0; s = 1e9; }
     // Pas un peu différents à chaque pixel et à chaque image : le lissage efface les paliers.
     let grain = fract(52.982919 * fract(dot(frag.xy + 37.0 * L.jitter.xy, vec2f(0.06711056, 0.00583715))));
     s *= 1.0 + grain;
     for (var i = 0; i < 32; i++) {
-        if (s > 1.5) { break; }
+        if (s > 1.5 * wide) { break; }
         let q = p + n * eps * 2.0 + sun * s;
         let h = map(q);
         shadow = min(shadow, 14.0 * h / s);
         if (shadow < 0.01) { break; }
-        s += clamp(min(h, cut + eps) * (0.6 + 0.4 * grain), eps, 0.2);
+        s += clamp(min(h, cut + eps) * (0.6 + 0.4 * grain), eps, 0.2 * wide);
     }
     shadow = clamp(shadow, 0.0, 1.0);
     var ao = 0.0;
     var w = 1.0;
     for (var i = 1; i <= 4; i++) {
-        let h = 0.012 * f32(i * i);
+        let h = 0.012 * wide * f32(i * i);
         ao += w * max(h - 2.0 * map(p + n * h), 0.0) / h;
         w *= 0.6;
     }
@@ -249,7 +261,7 @@ fn turn_of() -> vec2i {
     let fixed = dive || free_flight();
     let sky_dir = select(rd, rd * heaven, fixed);
     let disc = span(rd).z;
-    let far = 40.0;
+    let far = select(40.0, 1e4, free_flight());
     let at = vec2i(frag.xy);
     let found = textureLoad(depth, at, 0);
     let t = found.x + found.y;
@@ -267,6 +279,7 @@ fn turn_of() -> vec2i {
     let p = rd * t;
     let eps = cone * t;
     fine = 1.2 * L.color.z / (cone * max(t, closest()) * view_unit());
+    broad = relief(t);
     painting = true;
     _ = map(p);
     painting = false;

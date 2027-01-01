@@ -1,5 +1,5 @@
 //! Vol libre dans un volume : caméra, vitesse, échelle de la vue, couleurs et lumière.
-use super::world::{FLOOR, Move, World, witnesses};
+use super::world::{FLOOR, Move, SIGHT, SIGHT_MIN, World, witnesses};
 use super::{Hand, single};
 use crate::scene::Spring;
 use crate::scene::folds::Fold;
@@ -45,6 +45,8 @@ pub(super) struct Past {
     edge: f64,
     /// Distance au point d'arrivée jusqu'où la copie suffit.
     reach: f64,
+    /// Portée en dessous de laquelle on reprend cette forme.
+    least: f64,
 }
 
 /// Caméra libre dans un volume.
@@ -89,6 +91,8 @@ pub struct Fly {
     /// Échelle en dessous de laquelle retenter un changement d'origine.
     next: f64,
     pub(super) past: Vec<Past>,
+    /// Portée du regard, en unités de vue.
+    pub sight: f64,
     /// Glissement vers le détail quand on pousse contre une paroi lisse.
     slide: D3,
     toward: D3,
@@ -134,6 +138,7 @@ impl Fly {
             gone: 0.0,
             next: 1.0,
             past: vec![],
+            sight: SIGHT_MIN,
             slide: [0.0; 3],
             toward: [0.0; 3],
             glide: [0.0; 3],
@@ -169,6 +174,7 @@ impl Fly {
         self.window += (0.25 - self.window) * (1.0 - (-dt / 0.7).exp());
         self.classic += (far_look(self.tone) - self.classic) * (1.0 - (-dt / 0.9).exp());
         self.reroot();
+        self.look_far(dt);
     }
 
     /// Regard : la souris est suivie presque aussitôt, les touches en douceur.
@@ -329,9 +335,12 @@ impl Fly {
         }
         self.next = 0.8 * self.unit;
         let world = w.clone();
-        let Some(m) = w.reroot(self.at, self.unit, self.unit < 100.0 * FLOOR) else { return };
-        let reach = world.reach() * self.unit * m.zoom;
-        self.past.push(Past { world, back: m.back(), edge: self.edge, reach });
+        let (reach, least) =
+            if world.mirrored() { (3.0 * SIGHT, 1.1 * SIGHT) } else { (1.4 * self.sight, 1.1 * SIGHT_MIN) };
+        let Some(m) = w.reroot(self.at, self.unit, reach, self.unit < 100.0 * FLOOR) else { return };
+        // La copie ne vaut pas mieux que la forme d'où elle vient.
+        let reach = reach.min(self.valid()) * self.unit * m.zoom;
+        self.past.push(Past { world, back: m.back(), edge: self.edge, reach, least });
         self.shift(&m);
         self.edge = 3.0 + 2.0 * dot64(m.at, m.at).sqrt();
         self.next = from;
@@ -339,8 +348,7 @@ impl Fly {
     /// La copie ne garde que les environs : avant d'en voir le bout, on reprend la forme quittée.
     fn restore(&mut self) {
         while let Some(p) = self.past.last() {
-            let trail = offset(self.at, p.back.from, -1.0);
-            if dot64(trail, trail).sqrt() + 10.0 * self.unit < p.reach || self.unit * p.back.zoom < 3.0 * FLOOR {
+            if self.valid() > p.least || self.unit * p.back.zoom < 3.0 * FLOOR {
                 return;
             }
             let Some(p) = self.past.pop() else { return };
@@ -349,6 +357,28 @@ impl Fly {
             self.edge = p.edge;
             self.next = self.unit;
         }
+    }
+    /// Distance jusqu'où la forme est exacte, en unités de vue.
+    fn valid(&self) -> f64 {
+        self.past.last().map_or(f64::MAX, |p| {
+            let trail = offset(self.at, p.back.from, -1.0);
+            (p.reach - dot64(trail, trail).sqrt()) / self.unit
+        })
+    }
+    /// Portée du regard : aussi loin que la forme est exacte. Très profond, certaines formes
+    /// n'ont de copie fidèle que de près : la portée baisse peu à peu jusqu'à en trouver une.
+    fn look_far(&mut self, dt: f32) {
+        let mut want = SIGHT;
+        if let Body::Fold(w) = &self.body
+            && !w.mirrored()
+        {
+            let from = if w.shape.fold.inversive() { 1e-8 } else { 1e-4 };
+            want *= (self.unit / from).min(1.0).powf(0.75);
+        }
+        let want = want.max(SIGHT_MIN).ln();
+        let ease = 1.0 - (-f64::from(dt) / 0.5).exp();
+        let sight = (self.sight.ln() + (want - self.sight.ln()) * ease).exp();
+        self.sight = sight.min(self.valid() / 1.05).max(1.0);
     }
     /// Passe tout ce qui a une place, une direction ou une taille dans le nouveau repère.
     fn shift(&mut self, m: &Move) {
@@ -506,17 +536,17 @@ impl Fly {
         // Plus petite profondeur visible : le détail doit suivre jusque-là.
         p[UP] = e(c.up, (0.3 * self.clearance / self.unit).clamp(1e-6, 0.02) as f32);
         p[AHEAD] = e(c.fwd, matches!(self.body, Body::Fold(_)) as u8 as f32);
-        p[OLD_EYE] = e(to32(offset(self.old.0, self.at, -1.0)), 0.0);
+        p[OLD_EYE] = e(to32(offset(self.old.0, self.at, -1.0)), self.sight as f32);
         (p[OLD_RIGHT], p[OLD_UP], p[OLD_AHEAD]) = (e(o.right, 0.0), e(o.up, 0.0), e(o.fwd, 0.0));
         p[ORIGIN] = e(to32(self.at), self.unit as f32);
         match &self.body {
             Body::Fold(w) => {
                 w.shape.fill(p);
-                let [first, flats] = w.track(self.at, self.unit, self.clearance, self.tone, p);
+                let [first, flats] = w.track(self.at, self.unit, self.clearance, self.tone, self.sight, p);
                 p[FORM] = [w.shape.scale, first, 1.0, flats];
             }
             Body::Orbit(s, a, b) => {
-                single::track(*s, self.at, *a, *b, self.unit, p);
+                single::track(*s, self.at, *a, *b, self.unit, self.sight, p);
                 p[FORM] = [*a, *b, 1.0, 0.0];
                 if *s == orbit::Shape::Julia {
                     p[JULIA] = orbit::julia_constant(*a, *b);

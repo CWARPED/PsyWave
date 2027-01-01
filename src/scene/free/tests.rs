@@ -167,7 +167,7 @@ fn carte_fidele() {
                 let Body::Fold(w) = &f.body else { unreachable!() };
                 let s = w.shape;
                 let mut out = [[0.0f32; 4]; PARAMS];
-                w.track(f.at, f.unit, f.clearance, f.tone, &mut out);
+                w.track(f.at, f.unit, f.clearance, f.tone, f.sight, &mut out);
                 most = most.max(out[COUNTS][2] as u32);
                 let mut bad = 0;
                 for _ in 0..200 {
@@ -267,14 +267,17 @@ fn missed(fold: Fold) -> (usize, u32, [usize; 2]) {
             let Body::Fold(w) = &f.body else { unreachable!() };
             let s = w.shape;
             let mut out = [[0.0f32; 4]; PARAMS];
-            w.track(f.at, f.unit, f.clearance, f.tone, &mut out);
+            w.track(f.at, f.unit, f.clearance, f.tone, f.sight, &mut out);
             let mut wrong = [0; 2];
             for _ in 0..4000 {
-                let q = [0, 1, 2].map(|_| f64::from(rng.unit() * 2.0 - 1.0) * 9.0);
-                let r = dot64(q, q).sqrt();
-                if r > 9.0 {
+                // Autant de points à chaque distance, jusqu'au bout du regard.
+                let q = [0, 1, 2].map(|_| f64::from(rng.unit() * 2.0 - 1.0));
+                let l = dot64(q, q).sqrt();
+                if !(0.05..1.0).contains(&l) {
                     continue;
                 }
+                let r = 0.3 * (f.sight / 0.3).powf(f64::from(rng.unit()));
+                let q = q.map(|v| v * r / l);
                 let here = offset(f.at, q, f.unit);
                 let curved = s.fold.inversive() || s.fold == Fold::Tree;
                 let b = if curved { w.distance(here, f.unit * r) } else { distance(&s, w.inside(here), f.unit * r) }
@@ -310,6 +313,13 @@ fn missed(fold: Fold) -> (usize, u32, [usize; 2]) {
                 }
                 let a = (dot64(p, p).sqrt() - 1.0) / k / f.unit;
                 wrong[0] += (a.min(b) < 0.3 * r && (a - b).abs() > 0.03 * r) as usize;
+            }
+            if wrong[0].max(wrong[1]) > 10 {
+                println!(
+                    "  {fold:?} vol {seed} image {i} : {wrong:?} portée {:.0} échelle {:.1e}",
+                    f.sight,
+                    f.unit / zoom
+                );
             }
             points = [points[0] + wrong[0], points[1] + wrong[1]];
         }

@@ -7,8 +7,12 @@ use crate::scene::slots::{COUNTS, MATRIX, PARAMS, Params, WALLS};
 
 /// Plus petite échelle avant de changer d'origine : le 64 bits garde ainsi de la marge.
 pub(super) const FLOOR: f64 = 1e-13;
-/// Étendue gardée autour de la caméra par un changement d'origine, en unités de vue.
-const REACH: f64 = 60.0;
+/// Portée du regard, en unités de vue.
+pub(super) const SIGHT: f64 = 300.0;
+/// Les inversions courbent l'espace : marge sur les distances estimées tout droit.
+const MARGIN: f64 = 3.0;
+/// Portée la plus courte, quand la forme ne permet pas mieux.
+pub(super) const SIGHT_MIN: f64 = 10.0;
 /// Points témoins d'une image, et d'un changement d'origine. Trop peu : un petit coin de la
 /// vue échappe à un repli, et la matière y paraît coupée.
 const SEEN: usize = 2880;
@@ -68,6 +72,22 @@ pub(super) fn witnesses(reach: f64, count: usize) -> Vec<D3> {
         .collect()
 }
 
+/// Les mêmes, de tout près jusqu'à `reach` : chaque distance a sa part.
+fn spread(reach: f64, count: usize) -> Vec<D3> {
+    let shells = ((reach / 0.3).ln() / 0.8).ceil().max(1.0) as usize;
+    let mut all = witnesses(1.0, count * 5);
+    let mut i = 0;
+    all.retain(|_| {
+        i += 1;
+        i % 5 == 1
+    });
+    for (i, q) in all.iter_mut().enumerate() {
+        let r = reach * (-0.8 * (i % shells) as f64).exp();
+        *q = q.map(|v| v * r);
+    }
+    all
+}
+
 /// Descente de la caméra dans la forme.
 struct Walk {
     point: D3,
@@ -80,7 +100,7 @@ struct Walk {
 }
 impl Walk {
     fn new(w: &World, at: D3, unit: f64, reach: f64, count: usize) -> Self {
-        let mut s = Self { point: at, zoom: 1.0, frame: [X, Y, Z], walls: vec![], seen: witnesses(reach, count), unit };
+        let mut s = Self { point: at, zoom: 1.0, frame: [X, Y, Z], walls: vec![], seen: spread(reach, count), unit };
         for w in &w.walls {
             let d = dot64(s.point, w.normal) + w.offset;
             if w.jump == 0.0 {
@@ -200,16 +220,16 @@ impl World {
         if self.shape.fold == Fold::Hybrid { self.beyond_cuts(at, unit, d) } else { d }
     }
 
-    /// Distance à l'endroit du changement d'origine, en unités de vue d'alors, jusqu'où la
-    /// copie ressemble à la forme entière.
-    pub(super) fn reach(&self) -> f64 {
-        if self.shape.fold.inversive() || self.shape.fold == Fold::Tree { 14.0 } else { REACH }
+    /// Miroirs seuls : une copie garde tous les replis visibles, aussi loin qu'on veut.
+    pub(super) fn mirrored(&self) -> bool {
+        !(self.shape.fold.inversive() || matches!(self.shape.fold, Fold::Tree | Fold::Hybrid))
     }
 
     /// Remplace l'origine par la copie plus petite où se trouve la caméra. `None` s'il
     /// faut attendre un meilleur endroit ; `must` : l'accepter même un peu visible.
-    pub(super) fn reroot(&mut self, at: D3, unit: f64, must: bool) -> Option<Move> {
-        let mut c = self.search(at, unit, must)?;
+    /// `reach` : étendue à garder exacte, en unités de vue.
+    pub(super) fn reroot(&mut self, at: D3, unit: f64, reach: f64, must: bool) -> Option<Move> {
+        let mut c = self.search(at, unit, reach, must)?;
         // Vue en miroir : la forme est symétrique, on passe de l'autre côté.
         if determinant(c.frame) < 0.0 {
             let m = mirrors(self.shape.fold, 0).first().copied().unwrap_or(X);
@@ -237,15 +257,15 @@ impl World {
     }
 
     /// Descend dans la forme et retient la dernière copie qui convient comme origine.
-    fn search(&self, at: D3, unit: f64, must: bool) -> Option<Copy> {
+    fn search(&self, at: D3, unit: f64, reach: f64, must: bool) -> Option<Copy> {
         let s = self.shape;
         let curved = s.fold.inversive();
         // Les inversions courbent l'espace : la copie doit rester grande devant la vue.
         let goal = if curved { 1e-4 } else { 1e-2 };
-        let mut w = Walk::new(self, at, unit, REACH, SEEN_ONCE);
+        let mut w = Walk::new(self, at, unit, reach, SEEN_ONCE);
         let mut flats: Vec<Flat> = (self.flats.iter())
             .map(|f| Flat { normal: w.see(f.normal), offset: dot64(w.point, f.normal) + f.offset, ..*f })
-            .filter(|f| f.offset.abs() < 20.0 * unit)
+            .filter(|f| f.offset.abs() < 1.4 * reach * unit)
             .collect();
         let mut best = None;
         for n in 0..DEEP {
@@ -256,9 +276,11 @@ impl World {
             let mut hidden = true;
             if curved || s.fold == Fold::Tree {
                 let d = if curved { solid(&s, w.point, n) } else { trunk(&s, w.point) };
-                hidden = d / w.zoom > 14.0 * unit;
+                // Arbre : l'arrondi entre deux branches s'étend un peu au-delà du tronc.
+                let d = if curved { d / MARGIN } else { d - 0.1 };
+                hidden = d / w.zoom > reach * unit;
                 let size = 0.2 / w.zoom;
-                if curved && !hidden && (size > 3e3 * unit || must) {
+                if curved && !hidden && (size > 60.0 * reach * reach * unit || must) {
                     // Assez vaste pour paraître plate : on la garde ainsi.
                     let ((v, thin), h) = (signed(&s, w.point, n), 1e-7);
                     let near = |e: D3, h: f64| signed(&s, offset(w.point, e, h), n).0;
@@ -269,11 +291,11 @@ impl World {
             }
             if curved {
                 let (grow, room) = turn(&s, &mut w.point, &mut w.frame, n);
-                hidden &= must || room / w.zoom > 14.0 * unit;
+                hidden &= must || room / w.zoom > MARGIN * reach * unit;
                 w.zoom *= grow;
             } else {
                 w.turn(&s, n);
-                hidden &= must || w.walls.iter().all(|w| w.jump == 0.0 || w.offset > 14.0);
+                hidden &= must || w.walls.iter().all(|w| w.jump == 0.0 || w.offset > reach);
             }
             if !hidden {
                 break;
@@ -289,9 +311,9 @@ impl World {
     /// Ce que la carte graphique doit savoir du voisinage de la caméra, à partir de `MATRIX`.
     /// Renvoie où commencent les parois plates, et leur nombre.
     /// `close` : distance à la matière, qui fixe la précision utile.
-    pub(super) fn track(&self, eye: D3, unit: f64, close: f64, tone: f64, out: &mut Params) -> [f32; 2] {
+    pub(super) fn track(&self, eye: D3, unit: f64, close: f64, tone: f64, sight: f64, out: &mut Params) -> [f32; 2] {
         let s = &self.shape;
-        let mut w = Walk::new(self, eye, unit, 12.0, SEEN);
+        let mut w = Walk::new(self, eye, unit, 1.1 * sight, SEEN);
         let first = (w.point, w.frame);
         let scale = unit.min(10.0 * close);
         let steps = s.fold.inversive() || s.fold == Fold::Tree;

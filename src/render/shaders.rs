@@ -18,6 +18,8 @@ var<private> weight: f32;
 var<private> painting: bool = false;
 var<private> fine: f32 = 1e30;
 var<private> share: f32 = 1.0;
+// Relief lu par les couleurs, plus large au loin.
+var<private> broad: f32 = 1.0;
 var<private> cut: f32 = 1e9;\n";
 
 /// Un programme de scène.

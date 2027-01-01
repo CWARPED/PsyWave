@@ -181,7 +181,7 @@ impl Turn {
 
 /// Étapes de la caméra (voir `bulb`, `box`, `julia.wgsl`). Les premiers tours, où toute la
 /// vue suit la caméra, sont résumés en une matrice.
-pub(super) fn track(s: Shape, at: D3, a: f32, b: f32, unit: f64, out: &mut Params) {
+pub(super) fn track(s: Shape, at: D3, a: f32, b: f32, unit: f64, sight: f64, out: &mut Params) {
     let (count, part) = rounds(s, unit);
     let (a64, b64) = (f64::from(a), f64::from(b));
     let size = if s == Shape::Box { f64::from(BOX_SIZE) } else { 1.0 };
@@ -214,7 +214,7 @@ pub(super) fn track(s: Shape, at: D3, a: f32, b: f32, unit: f64, out: &mut Param
             Shape::Bulb => Turn::mandelbulb(p, at, a64, b64, r),
         };
         // Étendue de la vue à ce tour ; au-delà d'une petite part, la matrice ne suffit plus.
-        let reach = 10.0 * unit * matrix.iter().map(|r| dot64(*r, *r)).sum::<f64>().sqrt();
+        let reach = 1.1 * sight * unit * matrix.iter().map(|r| dot64(*r, *r)).sum::<f64>().sqrt();
         linear &= reach < 2e-3 * turn.edge.min(1.0);
         steps.push((z, turn.slope, turn.edge));
 

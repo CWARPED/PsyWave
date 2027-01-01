@@ -30,6 +30,7 @@ slots! {
     UP = 2;
     /// xyz vers l'avant, w 1 pour les formes à zoom sans fin.
     AHEAD = 3;
+    /// w portée du regard, en unités de vue (vol libre).
     OLD_EYE = 4;
     OLD_RIGHT = 5;
     OLD_UP = 6;
