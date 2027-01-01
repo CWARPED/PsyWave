@@ -260,8 +260,8 @@ impl World {
     fn search(&self, at: D3, unit: f64, reach: f64, must: bool) -> Option<Copy> {
         let s = self.shape;
         let curved = s.fold.inversive();
-        // Les inversions courbent l'espace : la copie doit rester grande devant la vue.
-        let goal = if curved { 1e-4 } else { 1e-2 };
+        // Les inversions courbent l'espace : la copie doit rester grande devant tout ce qu'on voit.
+        let goal = if curved { 2e-3 / reach } else { 1e-2 };
         let mut w = Walk::new(self, at, unit, reach, SEEN_ONCE);
         let mut flats: Vec<Flat> = (self.flats.iter())
             .map(|f| Flat { normal: w.see(f.normal), offset: dot64(w.point, f.normal) + f.offset, ..*f })
@@ -290,8 +290,11 @@ impl World {
                 }
             }
             if curved {
+                let center = dot64(w.point, w.point).sqrt();
                 let (grow, room) = turn(&s, &mut w.point, &mut w.frame, n);
                 hidden &= must || room / w.zoom > MARGIN * reach * unit;
+                // La copie suppose l'espace droit : vrai seulement loin du centre de l'inversion.
+                hidden &= must || grow == 1.0 || center / w.zoom > 50.0 * reach * unit;
                 w.zoom *= grow;
             } else {
                 w.turn(&s, n);

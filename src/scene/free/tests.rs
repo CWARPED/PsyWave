@@ -242,7 +242,8 @@ fn aucun_repli_oublie() {
 fn missed(fold: Fold) -> (usize, u32, [usize; 2]) {
     let (mut frames, mut points) = (0, [0; 2]);
     let mut moves = 0;
-    for seed in 0..6u64 {
+    // Le 12 a montré des grottes déformées au loin.
+    for seed in [0, 1, 2, 3, 4, 5, 12u64] {
         let Some(trip) = TRIPS.iter().filter(|t| t.fold == fold).nth(seed as usize) else { continue };
         let d = Dive::new(*trip, &mut Rng::new(seed + 1)).unwrap();
         let at = offset(to64(d.anchor.center), to64(d.cam.pos), 1.0);
