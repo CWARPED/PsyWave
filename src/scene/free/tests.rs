@@ -224,3 +224,95 @@ fn carte_fidele() {
         );
     }
 }
+
+/// Ni la carte ni les changements d'origine ne doivent oublier un repli, sinon la matière
+/// paraît coupée : comparé à la forme de départ, sur des vols qui tournent et reculent.
+#[test]
+fn aucun_repli_oublie() {
+    let jobs = Fold::ALL.map(|fold| (fold, std::thread::spawn(move || missed(fold))));
+    let mut bad = false;
+    for (fold, j) in jobs {
+        let (views, moves, [card, origin]) = j.join().unwrap();
+        println!("{fold:?} : {views} vues, {moves} changements, points faux : carte {card}, origine {origin}");
+        bad |= moves == 0 || card > 50 || origin > 50;
+    }
+    assert!(!bad, "des replis manquent");
+}
+/// Vues contrôlées, changements d'origine, points faux (carte, origine).
+fn missed(fold: Fold) -> (usize, u32, [usize; 2]) {
+    let (mut frames, mut points) = (0, [0; 2]);
+    let mut moves = 0;
+    for seed in 0..6u64 {
+        let Some(trip) = TRIPS.iter().filter(|t| t.fold == fold).nth(seed as usize) else { continue };
+        let d = Dive::new(*trip, &mut Rng::new(seed + 1)).unwrap();
+        let at = offset(to64(d.anchor.center), to64(d.cam.pos), 1.0);
+        let mut f = Fly::new(Body::Fold(World::new(d.shape)), at, d.cam, f64::from(d.r));
+        let mut rng = Rng::new(seed + 9);
+        let mut hand = Hand { speed: 2.3, ..Default::default() };
+        for i in 0..60 * 60 {
+            if i % 50 == 0 {
+                let mut r = || rng.below(3) as f32 - 1.0;
+                hand.turn = [r(), r()];
+                hand.go = [0.5 * r(), 0.5 * r(), if i / 600 % 3 == 2 { -1.0 } else { 1.0 }];
+            }
+            let gone = f.gone;
+            f.update(1.0 / 60.0, &hand);
+            moves += (f.gone != gone) as u32;
+            // Le calcul d'origine garde ses chiffres jusque-là.
+            let zoom = f.gone.exp();
+            if i % 15 != 0 || f.unit / zoom < 1e-9 {
+                continue;
+            }
+            frames += 1;
+            let Body::Fold(w) = &f.body else { unreachable!() };
+            let s = w.shape;
+            let mut out = [[0.0f32; 4]; PARAMS];
+            w.track(f.at, f.unit, f.clearance, f.tone, &mut out);
+            let mut wrong = [0; 2];
+            for _ in 0..4000 {
+                let q = [0, 1, 2].map(|_| f64::from(rng.unit() * 2.0 - 1.0) * 9.0);
+                let r = dot64(q, q).sqrt();
+                if r > 9.0 {
+                    continue;
+                }
+                let here = offset(f.at, q, f.unit);
+                let curved = s.fold.inversive() || s.fold == Fold::Tree;
+                let b = if curved { w.distance(here, f.unit * r) } else { distance(&s, w.inside(here), f.unit * r) }
+                    / f.unit;
+                let there = f.past.iter().rev().fold(here, |q, p| p.back.place(q));
+                let c = distance(&s, there, f.unit * r / zoom) / f.unit * zoom;
+                wrong[1] += (b.min(c) < 0.3 * r && (b - c).abs() > 0.03 * r) as usize;
+                // Ces formes suivent un autre calcul sur la carte.
+                if curved {
+                    continue;
+                }
+                let mut e = q;
+                for i in 0..out[COUNTS][2] as usize {
+                    let w = to64([out[WALLS + i][0], out[WALLS + i][1], out[WALLS + i][2]]);
+                    let l = dot64(w, w).sqrt();
+                    let (l, jump) = if l > 2.0 { (l, 10.0 - l) } else { (1.0, 0.0) };
+                    let d = dot64(e, w) / l + f64::from(out[WALLS + i][3]);
+                    if d < 0.0 {
+                        e = offset(e, w, if jump == 0.0 { -2.0 * d } else { -jump } / l);
+                    }
+                }
+                let mut p = [0, 1, 2].map(|i| {
+                    let m = out[MATRIX + i];
+                    f64::from(m[3]) + dot64(to64([m[0], m[1], m[2]]), e)
+                });
+                let mut k = f64::from(out[COUNTS][0]);
+                let mut frame = [X, Y, Z];
+                for n in out[COUNTS][1] as usize..DEEP {
+                    if dot64(p, p) > 400.0 || k * f.unit * r > 300.0 {
+                        break;
+                    }
+                    k *= turn(&s, &mut p, &mut frame, n).0;
+                }
+                let a = (dot64(p, p).sqrt() - 1.0) / k / f.unit;
+                wrong[0] += (a.min(b) < 0.3 * r && (a - b).abs() > 0.03 * r) as usize;
+            }
+            points = [points[0] + wrong[0], points[1] + wrong[1]];
+        }
+    }
+    (frames, moves, points)
+}

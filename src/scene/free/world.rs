@@ -7,6 +7,12 @@ use crate::scene::slots::{COUNTS, MATRIX, PARAMS, Params, WALLS};
 
 /// Plus petite échelle avant de changer d'origine : le 64 bits garde ainsi de la marge.
 pub(super) const FLOOR: f64 = 1e-13;
+/// Étendue gardée autour de la caméra par un changement d'origine, en unités de vue.
+const REACH: f64 = 60.0;
+/// Points témoins d'une image, et d'un changement d'origine. Trop peu : un petit coin de la
+/// vue échappe à un repli, et la matière y paraît coupée.
+const SEEN: usize = 2880;
+const SEEN_ONCE: usize = 6000;
 
 /// Plan où l'espace se replie : au-delà, on voit un miroir (ou, si `jump` n'est pas nul,
 /// un autre endroit, décalé d'autant).
@@ -51,10 +57,10 @@ impl Flat {
 
 /// Points répartis autour de la caméra, en unités de vue : une paroi qui n'en déplace
 /// aucun ne se voit pas.
-pub(super) fn witnesses(reach: f64) -> Vec<D3> {
-    (0..360)
+pub(super) fn witnesses(reach: f64, count: usize) -> Vec<D3> {
+    (0..count)
         .map(|i| {
-            let z = 1.0 - 2.0 * (i as f64 + 0.5) / 360.0;
+            let z = 1.0 - 2.0 * (i as f64 + 0.5) / count as f64;
             let (a, q) = (i as f64 * 2.399_963, (1.0 - z * z).sqrt());
             let r = reach * [1.0, 0.45, 0.2, 0.08, 0.03][i % 5];
             [r * q * a.cos(), r * q * a.sin(), r * z]
@@ -73,8 +79,8 @@ struct Walk {
     unit: f64,
 }
 impl Walk {
-    fn new(w: &World, at: D3, unit: f64, reach: f64) -> Self {
-        let mut s = Self { point: at, zoom: 1.0, frame: [X, Y, Z], walls: vec![], seen: witnesses(reach), unit };
+    fn new(w: &World, at: D3, unit: f64, reach: f64, count: usize) -> Self {
+        let mut s = Self { point: at, zoom: 1.0, frame: [X, Y, Z], walls: vec![], seen: witnesses(reach, count), unit };
         for w in &w.walls {
             let d = dot64(s.point, w.normal) + w.offset;
             if w.jump == 0.0 {
@@ -139,13 +145,25 @@ impl Walk {
     }
 }
 
-/// Changement d'origine : nouvelle position, agrandissement et rotation.
+/// Changement d'origine : ancienne et nouvelle position, agrandissement et rotation.
+#[derive(Clone)]
 pub(super) struct Move {
+    pub from: D3,
     pub at: D3,
     pub zoom: f64,
     frame: [D3; 3],
 }
 impl Move {
+    /// Le même point, vu de la nouvelle origine.
+    pub fn place(&self, q: D3) -> D3 {
+        offset(self.at, self.turn(offset(q, self.from, -1.0)), self.zoom)
+    }
+    /// Le chemin inverse.
+    pub fn back(&self) -> Self {
+        let f = self.frame;
+        let frame = [0, 1, 2].map(|i| [f[0][i], f[1][i], f[2][i]]);
+        Self { from: self.at, at: self.from, zoom: 1.0 / self.zoom, frame }
+    }
     pub fn turn(&self, v: D3) -> D3 {
         [0, 1, 2].map(|i| self.frame[0][i] * v[0] + self.frame[1][i] * v[1] + self.frame[2][i] * v[2])
     }
@@ -182,6 +200,12 @@ impl World {
         if self.shape.fold == Fold::Hybrid { self.beyond_cuts(at, unit, d) } else { d }
     }
 
+    /// Distance à l'endroit du changement d'origine, en unités de vue d'alors, jusqu'où la
+    /// copie ressemble à la forme entière.
+    pub(super) fn reach(&self) -> f64 {
+        if self.shape.fold.inversive() || self.shape.fold == Fold::Tree { 14.0 } else { REACH }
+    }
+
     /// Remplace l'origine par la copie plus petite où se trouve la caméra. `None` s'il
     /// faut attendre un meilleur endroit ; `must` : l'accepter même un peu visible.
     pub(super) fn reroot(&mut self, at: D3, unit: f64, must: bool) -> Option<Move> {
@@ -192,7 +216,7 @@ impl World {
             c.point = reflect(c.point, m);
             c.frame = c.frame.map(|v| reflect(v, m));
         }
-        let mv = Move { at: c.point, zoom: c.zoom, frame: c.frame };
+        let mv = Move { from: at, at: c.point, zoom: c.zoom, frame: c.frame };
         self.walls = (c.walls.iter())
             .map(|w| {
                 let n = mv.turn(w.normal);
@@ -218,7 +242,7 @@ impl World {
         let curved = s.fold.inversive();
         // Les inversions courbent l'espace : la copie doit rester grande devant la vue.
         let goal = if curved { 1e-4 } else { 1e-2 };
-        let mut w = Walk::new(self, at, unit, 60.0);
+        let mut w = Walk::new(self, at, unit, REACH, SEEN_ONCE);
         let mut flats: Vec<Flat> = (self.flats.iter())
             .map(|f| Flat { normal: w.see(f.normal), offset: dot64(w.point, f.normal) + f.offset, ..*f })
             .filter(|f| f.offset.abs() < 20.0 * unit)
@@ -267,7 +291,7 @@ impl World {
     /// `close` : distance à la matière, qui fixe la précision utile.
     pub(super) fn track(&self, eye: D3, unit: f64, close: f64, tone: f64, out: &mut Params) -> [f32; 2] {
         let s = &self.shape;
-        let mut w = Walk::new(self, eye, unit, 12.0);
+        let mut w = Walk::new(self, eye, unit, 12.0, SEEN);
         let first = (w.point, w.frame);
         let scale = unit.min(10.0 * close);
         let steps = s.fold.inversive() || s.fold == Fold::Tree;

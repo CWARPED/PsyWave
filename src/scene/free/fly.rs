@@ -1,5 +1,5 @@
 //! Vol libre dans un volume : caméra, vitesse, échelle de la vue, couleurs et lumière.
-use super::world::{FLOOR, World, witnesses};
+use super::world::{FLOOR, Move, World, witnesses};
 use super::{Hand, single};
 use crate::scene::Spring;
 use crate::scene::folds::Fold;
@@ -35,6 +35,16 @@ impl Body {
             Body::Orbit(..) => 2e-12,
         }
     }
+}
+
+/// Forme quittée par un changement d'origine : on y revient en s'éloignant.
+#[derive(Clone)]
+pub(super) struct Past {
+    world: World,
+    pub(super) back: Move,
+    edge: f64,
+    /// Distance au point d'arrivée jusqu'où la copie suffit.
+    reach: f64,
 }
 
 /// Caméra libre dans un volume.
@@ -78,6 +88,7 @@ pub struct Fly {
     pub gone: f64,
     /// Échelle en dessous de laquelle retenter un changement d'origine.
     next: f64,
+    pub(super) past: Vec<Past>,
     /// Glissement vers le détail quand on pousse contre une paroi lisse.
     slide: D3,
     toward: D3,
@@ -122,6 +133,7 @@ impl Fly {
             lost: 0.0,
             gone: 0.0,
             next: 1.0,
+            past: vec![],
             slide: [0.0; 3],
             toward: [0.0; 3],
             glide: [0.0; 3],
@@ -306,6 +318,7 @@ impl Fly {
 
     /// Très profond : l'origine passe sur une copie plus petite, sans que l'image change.
     fn reroot(&mut self) {
+        self.restore();
         let Body::Fold(w) = &mut self.body else { return };
         let from = if w.shape.fold.inversive() { 1e-8 } else { 1e-4 };
         if self.unit > from {
@@ -315,29 +328,49 @@ impl Fly {
             return;
         }
         self.next = 0.8 * self.unit;
+        let world = w.clone();
         let Some(m) = w.reroot(self.at, self.unit, self.unit < 100.0 * FLOOR) else { return };
+        let reach = world.reach() * self.unit * m.zoom;
+        self.past.push(Past { world, back: m.back(), edge: self.edge, reach });
+        self.shift(&m);
+        self.edge = 3.0 + 2.0 * dot64(m.at, m.at).sqrt();
+        self.next = from;
+    }
+    /// La copie ne garde que les environs : avant d'en voir le bout, on reprend la forme quittée.
+    fn restore(&mut self) {
+        while let Some(p) = self.past.last() {
+            let trail = offset(self.at, p.back.from, -1.0);
+            if dot64(trail, trail).sqrt() + 10.0 * self.unit < p.reach || self.unit * p.back.zoom < 3.0 * FLOOR {
+                return;
+            }
+            let Some(p) = self.past.pop() else { return };
+            self.body = Body::Fold(p.world);
+            self.shift(&p.back);
+            self.edge = p.edge;
+            self.next = self.unit;
+        }
+    }
+    /// Passe tout ce qui a une place, une direction ou une taille dans le nouveau repère.
+    fn shift(&mut self, m: &Move) {
         let turn = |c: Camera| Camera {
             pos: c.pos,
             right: to32(m.turn(to64(c.right))),
             up: to32(m.turn(to64(c.up))),
             fwd: to32(m.turn(to64(c.fwd))),
         };
-        let back = m.turn(offset(self.old.0, self.at, -1.0));
-        self.old = (offset(m.at, back, m.zoom), turn(self.old.1));
-        (self.at, self.cam) = (m.at, turn(self.cam));
+        self.old = (m.place(self.old.0), turn(self.old.1));
+        (self.at, self.cam) = (m.place(self.at), turn(self.cam));
         (self.glide, self.slide, self.toward) = (m.turn(self.glide), m.turn(self.slide), m.turn(self.toward));
-        self.edge = 3.0 + 2.0 * dot64(m.at, m.at).sqrt();
-        self.unit *= m.zoom;
-        self.tone *= m.zoom;
         self.sun = m.turn(self.sun);
         self.sky = self.sky.map(|v| m.turn(v));
-        self.clearance *= m.zoom;
-        self.pocket *= m.zoom;
-        self.cruise += m.zoom.ln();
-        self.depths = self.depths.map(|d| d + m.zoom.ln());
-        self.grain += m.zoom.ln();
-        self.gone += m.zoom.ln();
-        self.next = from;
+        for v in [&mut self.unit, &mut self.tone, &mut self.clearance, &mut self.pocket] {
+            *v *= m.zoom;
+        }
+        let grow = m.zoom.ln();
+        self.depths = self.depths.map(|d| d + grow);
+        for v in [&mut self.grain, &mut self.cruise, &mut self.gone] {
+            *v += grow;
+        }
     }
 
     /// profondeur, origine, échelle/dégagement, parois, tours
@@ -371,7 +404,7 @@ impl Fly {
             return [0.0; 3];
         }
         let mut best = (0.0, [0.0; 3]);
-        for d in witnesses(1.0).iter().step_by(5) {
+        for d in witnesses(1.0, 360).iter().step_by(5) {
             for r in [0.4, 1.0, 2.5, 6.0] {
                 let q = offset(self.at, *d, r * self.unit);
                 if self.body.distance(q, self.unit) <= 0.0 {
@@ -445,7 +478,7 @@ impl Fly {
     /// plus bouger. On la replace au point libre le plus proche, trop près pour que cela se voie.
     fn free(&mut self) {
         for reach in [1e-3, 3e-3, 1e-2] {
-            let spots = witnesses(reach * self.unit).into_iter().step_by(5).map(|w| offset(self.at, w, 1.0));
+            let spots = witnesses(reach * self.unit, 360).into_iter().step_by(5).map(|w| offset(self.at, w, 1.0));
             let best = spots.map(|q| (self.body.distance(q, self.unit), q)).max_by(|a, b| a.0.total_cmp(&b.0));
             if let Some((d, q)) = best
                 && d > 0.1 * reach * self.unit
