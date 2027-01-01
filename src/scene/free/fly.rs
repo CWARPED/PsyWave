@@ -48,6 +48,8 @@ pub struct Fly {
     /// Échelle de la vue : profondeur moyenne de ce qu'on regarde.
     pub unit: f64,
     pub clearance: f64,
+    /// Allure : échelle de la vue, suivie avec retard (logarithme).
+    cruise: f64,
     go: [Spring; 3],
     spin: [Spring; 3],
     look: [f32; 2],
@@ -81,10 +83,14 @@ pub struct Fly {
     toward: D3,
     /// Dernier déplacement réel, en unités de vue.
     glide: D3,
+    /// Largeur de la poche où l'on est, si elle est plus étroite que l'approche permise ; sinon 0.
+    pocket: f64,
     /// Bord du monde : distance maximale à l'origine.
     edge: f64,
 }
 const RAYS: usize = 15;
+/// Part de la largeur d'une poche étroite qu'on garde en la traversant.
+const PASS: f64 = 0.5;
 fn far_look(unit: f64) -> f32 {
     let x = ((unit - 0.25) / 0.55).clamp(0.0, 1.0);
     (x * x * (3.0 - 2.0 * x)) as f32
@@ -99,6 +105,7 @@ impl Fly {
             old: (at, cam),
             unit,
             clearance: 0.0,
+            cruise: unit.ln(),
             go: [Spring::at(0.0); 3],
             spin: [Spring::at(0.0); 3],
             look: [0.0; 2],
@@ -118,6 +125,7 @@ impl Fly {
             slide: [0.0; 3],
             toward: [0.0; 3],
             glide: [0.0; 3],
+            pocket: 0.0,
             edge: 3.0f64.max(1.2 * dot64(at, at).sqrt()),
         };
         f.clearance = f.body.distance(at, unit).max(1e-14);
@@ -200,9 +208,7 @@ impl Fly {
         let g = self.go.map(|s| s.x);
         let v = add(add(mul(self.cam.right, g[0]), mul(self.cam.up, g[1])), mul(self.cam.fwd, g[2]));
         let v = mul(v, 1.0 / dot(v, v).sqrt().max(1.0));
-        // Face à une paroi, l'approche reste toujours moins rapide que l'échelle, qui la suit.
-        let speed = 0.45 * f64::from(hand.speed);
-        let pace = f64::from(dt) * (speed * self.unit).min((3.2 * speed).min(5.5) * self.clearance);
+        let pace = f64::from(dt) * self.pace(hand.speed, dt);
         let mut step = to64(v).map(|x| x * pace);
         // Paroi lisse : rien de plus fin devant soi, on longe vers le détail le plus proche.
         let push = f64::from(dot(v, v).sqrt());
@@ -215,6 +221,9 @@ impl Fly {
         step = offset(step, self.slide, 1.5 * push * pace);
         // Le relief visible, donc la distance, change avec l'échelle.
         self.clearance = self.body.distance(self.at, self.unit).max(1e-15);
+        if self.clearance < 1e-5 * self.unit {
+            self.free();
+        }
         // Inertie : bloquée puis libérée, la caméra repart en douceur au lieu de trembler.
         let ease = 1.0 - (-f64::from(dt) / 0.1).exp();
         let glide = offset(self.glide, offset(step.map(|v| v / self.unit), self.glide, -1.0), ease);
@@ -222,6 +231,18 @@ impl Fly {
         self.travel(glide.map(|v| v * self.unit));
         self.glide = offset(self.at, from, -1.0).map(|v| v / self.unit);
         dot64(self.glide, self.glide).sqrt()
+    }
+
+    /// Vitesse, en distance par seconde. Elle suit l'échelle de la vue : vite quand il faut
+    /// ralentir, peu à peu quand l'espace s'ouvre, sinon s'éloigner d'un bord ferait bondir.
+    fn pace(&mut self, speed: f32, dt: f32) -> f64 {
+        let scale = self.unit.ln();
+        let gap = scale - self.cruise;
+        let lag = if gap > 0.0 { 2.5 } else { 0.3 };
+        self.cruise += gap * (1.0 - (-f64::from(dt) / lag).exp());
+        self.cruise = self.cruise.clamp(scale - 1.4, scale + 1.4);
+        // Face à une paroi, l'approche reste toujours moins rapide que l'échelle, qui la suit.
+        (0.45 * f64::from(speed) * self.cruise.exp()).min(f64::from(speed).min(5.5) * self.clearance)
     }
 
     /// Règle l'échelle de la vue sur ce qu'on voit, quelques rayons par image.
@@ -311,6 +332,8 @@ impl Fly {
         self.sun = m.turn(self.sun);
         self.sky = self.sky.map(|v| m.turn(v));
         self.clearance *= m.zoom;
+        self.pocket *= m.zoom;
+        self.cruise += m.zoom.ln();
         self.depths = self.depths.map(|d| d + m.zoom.ln());
         self.grain += m.zoom.ln();
         self.gone += m.zoom.ln();
@@ -366,7 +389,14 @@ impl Fly {
 
     /// Avance sans jamais entrer dans la matière ; contre elle, on glisse le long.
     fn travel(&mut self, step: D3) {
-        let floor = 0.15 * self.grain.exp().min(self.body.floor(self.at));
+        let mut floor = 0.15 * self.grain.exp().min(self.body.floor(self.at));
+        // L'approche permise change d'un coup quand une paroi plus grande devient la plus proche.
+        // On peut alors se trouver déjà trop près : sans tolérance, le milieu d'une poche
+        // étroite serait un piège, puisque tout pas y rapproche d'une paroi.
+        self.pocket = if self.clearance < floor { self.pocket.max(self.clearance) } else { 0.0 };
+        if self.pocket > 0.0 {
+            floor = floor.min(PASS * self.pocket);
+        }
         let whole = dot64(step, step).sqrt();
         if whole <= 0.0 {
             return;
@@ -410,6 +440,20 @@ impl Fly {
             (self.at, self.clearance) = (to, d);
         }
         ok
+    }
+    /// Un détail devenu visible en approchant peut apparaître sur la caméra, qui ne pourrait
+    /// plus bouger. On la replace au point libre le plus proche, trop près pour que cela se voie.
+    fn free(&mut self) {
+        for reach in [1e-3, 3e-3, 1e-2] {
+            let spots = witnesses(reach * self.unit).into_iter().step_by(5).map(|w| offset(self.at, w, 1.0));
+            let best = spots.map(|q| (self.body.distance(q, self.unit), q)).max_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((d, q)) = best
+                && d > 0.1 * reach * self.unit
+            {
+                (self.at, self.clearance) = (q, d);
+                return;
+            }
+        }
     }
     /// Direction qui s'éloigne de la matière.
     fn away(&self) -> D3 {

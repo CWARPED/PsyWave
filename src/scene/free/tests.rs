@@ -44,6 +44,38 @@ fn zoom_2d_sans_fond() {
     }
 }
 
+/// S'éloigner d'un bord ne doit pas faire bondir la vitesse.
+#[test]
+fn la_vitesse_monte_peu_a_peu() {
+    let mut spans = vec![];
+    for fold in Fold::ALL {
+        let trip = *TRIPS.iter().find(|t| t.fold == fold).unwrap();
+        let d = Dive::new(trip, &mut Rng::new(1)).unwrap();
+        let at = offset(to64(d.anchor.center), to64(d.cam.pos), 1.0);
+        let mut f = Fly::new(Body::Fold(World::new(d.shape)), at, d.cam, f64::from(d.r));
+        let mut go = |z: f32, secs: usize| {
+            let mut v = vec![];
+            for _ in 0..secs * 60 {
+                let (at, gone) = (f.at, f.gone);
+                f.update(1.0 / 60.0, &Hand { go: [0.0, 0.0, z], speed: 1.0, ..Default::default() });
+                let step = offset(f.at, at, -1.0);
+                if f.gone == gone {
+                    v.push(dot64(step, step).sqrt() * (-gone).exp());
+                }
+            }
+            v
+        };
+        go(1.0, 3);
+        let v = go(-1.0, 4);
+        // La première seconde est le départ voulu par la touche.
+        let (lo, hi) = v[60..].iter().fold((f64::MAX, 0.0f64), |(a, b), v| (a.min(*v), b.max(*v)));
+        println!("{fold:?} : x{:.1}", hi / lo);
+        spans.push(hi / lo);
+    }
+    spans.sort_by(f64::total_cmp);
+    assert!(spans[spans.len() / 2] < 3.0, "{spans:.1?}");
+}
+
 /// Vol 3D sans fond : le changement d'origine ne doit pas se voir, et l'on descend bien
 /// plus bas que le 64 bits.
 #[test]
