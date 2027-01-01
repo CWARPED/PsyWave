@@ -46,6 +46,18 @@ fn sky(dir: vec3f) -> vec3f {
     return base + palette(L.color.x + 0.3 * h) * 0.035 * sway * (1.0 + 1.5 * L.music.x);
 }
 
+// Brume : épaisseur entre la caméra et la distance `t`. Elle est totale juste avant la fin des
+// rayons (9), pour que les lointains s'effacent peu à peu sans jamais être coupés.
+fn haze(t: f32) -> f32 {
+    let deep = endless();
+    return select(0.16, 0.055, deep) * t * t + select(0.0, 7.0 * smoothstep(5.0, 9.0, t), deep || free_flight());
+}
+// Halo d'un bord, compté en écart au rayon : il s'éteint avec la brume, sinon il dessinerait
+// le contour d'une matière qu'on ne voit plus. De près, rien ne change.
+fn rim_at(dist: f32, t: f32) -> f32 {
+    return dist / max(t, 1e-3) + max(haze(t) - select(1.44, 0.22, endless()), 0.0) / 150.0;
+}
+
 // Éclaireur : un rayon pour 8 x 8 pixels, assez large pour les couvrir tous. Il s'arrête
 // avant la première matière ; chaque pixel repart de là au lieu de traverser le vide.
 @group(0) @binding(2) var scout: texture_2d<f32>;
@@ -67,7 +79,7 @@ fn sky(dir: vec3f) -> vec3f {
     for (var i = 0; i < 120; i++) {
         fine = 6.0 / (wide * max(t, closest()) * view_unit());
         let dist = map(rd * t);
-        halo = min(halo, dist / max(t, 1e-3));
+        halo = min(halo, rim_at(dist, t));
         let gain = dist - 1.25 * wide * t;
         if (gain < 0.25 * wide * t) { break; }
         t += min(gain, cut + 0.1 * wide * t);
@@ -174,7 +186,7 @@ fn turn_of() -> vec2i {
         // Agrandissement au-delà duquel un détail tient dans moins d'un pixel.
         fine = 1.2 * L.color.z / (cone * max(t, closest()) * view_unit());
         let dist = map(rd * t);
-        halo = min(halo, dist / max(t, 1e-3));
+        halo = min(halo, rim_at(dist, t));
         let limit = cone * t * 0.6 / L.color.z;
         if (dist < limit) { hit = true; break; }
         t += min(dist, cut + 0.3 * limit);
@@ -301,7 +313,8 @@ fn turn_of() -> vec2i {
     col += glow_col * vein * ao * (0.10 + 1.5 * L.music.z);
 
     // Profondeur : les lointains se fondent dans le ciel.
-    let fog = 1.0 - exp(-select(0.16, 0.10, dive) * t * t);
-    col = mix(col, sky(sky_dir) * select(1.6, 1.0, dive), fog);
+    // En vol libre de près, exactement comme le ciel : un écart dessinerait leur silhouette.
+    let bright = select(mix(1.0, 1.6, select(1.0, L.p[EYE].w, free_flight())), 1.0, dive);
+    col = mix(col, sky(sky_dir) * bright, 1.0 - exp(-haze(t)));
     return vec4f(max(col, vec3f(0.0)), t);
 }
