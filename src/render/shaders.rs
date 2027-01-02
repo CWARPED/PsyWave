@@ -109,7 +109,16 @@ impl Program {
         // Voûtes : parois sans épaisseur.
         let sheet = self == Program::Vaults;
         let march = include_str!("march.wgsl");
-        layered(&format!("const SHEET: bool = {sheet};\nconst TILE: f32 = f32({TILE});\n{VOLUME}{shape}{march}"))
+        // Étalement des couleurs en vol libre : plus faible là où le dégradé est déjà serré,
+        // plus fort sur les parois lisses, sinon unies.
+        let spread = match self {
+            Program::Fold(5) | Program::Bubbles | Program::Vaults => "1.6",
+            Program::Box | Program::Julia => "4.0",
+            _ => "2.0",
+        };
+        layered(&format!(
+            "const SHEET: bool = {sheet};\nconst SPREAD: f32 = {spread};\nconst TILE: f32 = f32({TILE});\n{VOLUME}{shape}{march}"
+        ))
     }
 }
 

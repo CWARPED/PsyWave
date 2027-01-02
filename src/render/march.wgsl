@@ -27,6 +27,14 @@ fn tint(p: vec3f, s: f32) {
     weight += w;
 }
 
+/// Étalement du dégradé : 1 en voyage et pour les volumes vus de loin, `SPREAD` en vol
+/// libre, sans saut entre les deux.
+fn vivid() -> f32 {
+    if (!free_flight()) { return 1.0; }
+    let near = clamp((0.55 - L.p[TONE].y) / 0.3, 0.0, 1.0) * select(1.0 - L.p[EYE].w, 1.0, endless());
+    return mix(1.0, SPREAD, near);
+}
+
 // Volumes à une seule échelle, en vol libre : leurs couleurs habituelles vues de loin,
 // celles des niveaux proches de la vue ensuite.
 fn settle_tint(classic: vec4f) {
@@ -303,7 +311,10 @@ fn turn_of() -> vec2i {
     // Jamais tout à fait noir : le fond des creux garde une lueur.
     ao = mix(0.22, 1.0, clamp(1.0 - 0.55 * ao, 0.0, 1.0)) * exp(-steps * 0.006);
 
-    let tone = L.color.x + select(0.55 * sqrt(tr.w) + 0.35 * tr.x, 0.8 * sqrt(tr.w) + 1.1 * tr.x - 0.9 * tr.y, dive);
+    var tone = select(0.55 * sqrt(tr.w) + 0.35 * tr.x, 0.8 * sqrt(tr.w) + 1.1 * tr.x - 0.9 * tr.y, dive);
+    // En vol libre, la moyenne de plusieurs niveaux resserre les couleurs autour d'une seule
+    // teinte : on les étale de nouveau sur tout le dégradé.
+    tone = L.color.x + tone + (tone - 0.7) * (vivid() - 1.0);
     var albedo = palette(tone);
     albedo = mix(albedo, palette(tone + 0.4), smoothstep(0.25, 0.0, tr.z) * 0.6);
     let grey = dot(albedo, vec3f(0.3, 0.5, 0.2));
